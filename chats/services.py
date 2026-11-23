@@ -2,6 +2,7 @@ import logging
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, Subquery
@@ -34,7 +35,8 @@ def admin_ids():
 
 def visible_chats(user):
     """Admins see every chat; borrowers their loans' chats; brokers their clients' loans' chats;
-    other staff the chats of loans they're on. Non-borrowers also see the groups and direct
+    other staff the chats of loans they're on (draw specialists also those in the Post Closing
+    stage). Non-borrowers also see the groups and direct
     messages they're a member of."""
     qs = Chat.objects.filter(is_deleted=False).exclude(kind=Chat.Kind.LOAN, loan__is_deleted=True)
     if user.is_app_admin:
@@ -44,8 +46,10 @@ def visible_chats(user):
     member = ChatMember.objects.filter(chat=OuterRef("pk"), user=user, is_deleted=False)
     if user.role == user.Role.BROKER:
         return qs.filter(Q(kind=Chat.Kind.LOAN, loan__borrower__broker=user) | Exists(member))
-    on_loan = LoanOfficer.objects.filter(loan=OuterRef("loan"), officer=user, is_deleted=False)
-    return qs.filter((Q(kind=Chat.Kind.LOAN) & Exists(on_loan)) | Exists(member))
+    loan_access = Exists(LoanOfficer.objects.filter(loan=OuterRef("loan"), officer=user, is_deleted=False))
+    if user.role == user.Role.DRAW_SPECIALIST:
+        loan_access |= Q(loan__opportunity__pipeline_stage_id=settings.POST_CLOSING_STAGE_ID)
+    return qs.filter((Q(kind=Chat.Kind.LOAN) & loan_access) | Exists(member))
 
 
 def with_inbox_fields(qs, user):

@@ -153,3 +153,48 @@ class LoanPageTests(TestCase):
         other = User.objects.create_user(email="other@example.com", role=User.Role.PROCESSOR)
         self.client.force_authenticate(other)
         self.assertEqual(self.client.get(self.url).status_code, 404)
+
+
+@override_settings(LOAN_PIPELINE_ID="p1", POST_CLOSING_STAGE_ID="post-closing")
+class DrawSpecialistAccessTests(TestCase):
+    def setUp(self):
+        self.draw = User.objects.create_user(email="draw@example.com", role=User.Role.DRAW_SPECIALIST)
+        self.processor = User.objects.create_user(email="proc@example.com", role=User.Role.PROCESSOR)
+        contact = GHLContact.objects.create(ghl_id="c1", location_id="loc1", email="jane@example.com")
+        self.opportunity = GHLOpportunity.objects.create(
+            opportunity_id="opp1", location_id="loc1", contact=contact, pipeline_id="p1",
+            pipeline_stage_id="post-closing",
+        )
+        self.loan, _ = LoanService.create_from_opportunity(self.opportunity)
+
+    def set_stage(self, stage_id):
+        GHLOpportunity.objects.filter(pk=self.opportunity.pk).update(pipeline_stage_id=stage_id)
+
+    def can_see(self, user):
+        return visible_loans(user).filter(pk=self.loan.pk).exists()
+
+    def test_draw_specialist_sees_post_closing_loans_without_being_assigned(self):
+        self.assertTrue(self.can_see(self.draw))
+
+    def test_draw_specialist_loses_access_when_loan_leaves_post_closing(self):
+        self.set_stage("funded")
+        self.assertFalse(self.can_see(self.draw))
+
+    def test_draw_specialist_keeps_a_loan_they_are_assigned_to_in_any_stage(self):
+        self.set_stage("funded")
+        LoanService.set_officers(self.loan, [self.draw])
+        self.assertTrue(self.can_see(self.draw))
+
+    def test_other_staff_do_not_get_post_closing_access(self):
+        self.assertFalse(self.can_see(self.processor))
+
+    def test_loan_is_listed_once_when_assigned_and_in_post_closing(self):
+        LoanService.set_officers(self.loan, [self.draw])
+        self.assertEqual(visible_loans(self.draw).filter(pk=self.loan.pk).count(), 1)
+
+    def test_draw_specialist_can_open_the_loan_through_the_api(self):
+        client = APIClient()
+        client.force_authenticate(self.draw)
+        self.assertEqual(client.get(f"/api/loans/{self.loan.pk}/").status_code, 200)
+        self.set_stage("funded")
+        self.assertEqual(client.get(f"/api/loans/{self.loan.pk}/").status_code, 404)

@@ -1,6 +1,6 @@
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Exists, OuterRef, Q, Subquery
 from rest_framework import status
 from rest_framework.generics import ListAPIView, RetrieveUpdateAPIView
 from rest_framework.pagination import PageNumberPagination
@@ -14,7 +14,7 @@ from ghl.outbound import update_opportunity_in_ghl
 from ghl.services import GHLAPIError
 from ghl.views import visible_opportunities
 
-from .models import Loan
+from .models import Loan, LoanOfficer
 from .serializers import (
     BorrowerLoanSerializer, BrokerLoanSerializer, LoanDetailSerializer, LoanSerializer, LoanUpdateSerializer,
 )
@@ -23,7 +23,8 @@ from .services import LoanConversionError, LoanService
 
 def visible_loans(user):
     """Admins see every loan, borrowers their own loans, brokers their clients' loans,
-    other staff the loans assigned to them."""
+    other staff the loans assigned to them. Draw specialists also see every loan in the
+    Post Closing stage (settings.POST_CLOSING_STAGE_ID)."""
     ghl_assignee = GHLUser.objects.filter(
         user_id=OuterRef("opportunity__assigned_to"), account__isnull=False,
     ).values("account")[:1]
@@ -39,7 +40,10 @@ def visible_loans(user):
         return qs.filter(borrower=user)
     if user.role == user.Role.BROKER:
         return qs.filter(borrower__broker=user)
-    return qs.filter(officer_assignments__officer=user, officer_assignments__is_deleted=False)
+    access = Exists(LoanOfficer.objects.filter(loan=OuterRef("pk"), officer=user, is_deleted=False))
+    if user.role == user.Role.DRAW_SPECIALIST:
+        access |= Q(opportunity__pipeline_stage_id=settings.POST_CLOSING_STAGE_ID)
+    return qs.filter(access)
 
 
 def loan_read_serializer(user, detail=False):

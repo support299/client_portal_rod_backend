@@ -229,6 +229,9 @@ CELERY_BEAT_SCHEDULE = {
 # opportunity's stage in this pipeline.
 LOAN_PIPELINE_ID = config('LOAN_PIPELINE_ID', default='mSfFTRYaWxMJ4JShKpBx')
 
+# The "Post Closing" stage of that pipeline: every draw specialist can access loans in it.
+POST_CLOSING_STAGE_ID = config('POST_CLOSING_STAGE_ID', default='5fad4848-120c-445d-8e4c-3754df84c008')
+
 # The survey app, where borrowers upload files for an opportunity; they're imported as loan documents.
 SURVEY_API_BASE_URL = config('SURVEY_API_BASE_URL', default='https://survey.flipfunding.com/api/external')
 EXTERNAL_API_SECRET_KEY = config('EXTERNAL_API_SECRET_KEY', default='')
