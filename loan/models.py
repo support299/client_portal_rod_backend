@@ -28,6 +28,10 @@ class Loan(models.Model):
     borrower = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="loans",
     )
+    # Readable file number, e.g. LN-2026-0012: a per-year sequence (see LoanNumberCounter and
+    # LoanService.next_loan_number). Null only for loans created before numbering existed, until
+    # `manage.py backfill_loan_numbers` runs.
+    loan_number = models.CharField(max_length=20, unique=True, null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
         related_name="+",
@@ -43,7 +47,11 @@ class Loan(models.Model):
         ordering = ["-created_at"]
 
     def __str__(self):
-        return self.opportunity.name or f"Loan {self.pk}"
+        return self.opportunity.name or self.loan_number or f"Loan {self.pk}"
+
+    @staticmethod
+    def format_number(year, sequence):
+        return f"LN-{year}-{sequence:04d}"
 
     @cached_property
     def ghl_assignee_id(self):
@@ -102,6 +110,16 @@ class Loan(models.Model):
         }
 
 
+class LoanNumberCounter(models.Model):
+    """Last loan number handed out in a year; locked (select_for_update) while a loan is numbered."""
+
+    year = models.PositiveSmallIntegerField(unique=True)
+    last = models.PositiveIntegerField(default=0)
+
+    def __str__(self):
+        return f"{self.year}: {self.last}"
+
+
 class LoanOfficer(models.Model):
     """Assigns a staff user as one of a loan's loan officers (a loan can have several)."""
 
@@ -123,6 +141,71 @@ class LoanOfficer(models.Model):
 
     def __str__(self):
         return f"{self.officer} on {self.loan}"
+
+
+class LoanAccessRequest(models.Model):
+    """A staff member's request to see a loan they aren't assigned to, and the grant it becomes.
+
+    An approved, undeleted row *is* the grant: visible_loans (and the chat equivalents) OR it in.
+    `level` says what was granted: read (look, no changes) or write (what a non-admin officer
+    may do). The loan's officers or an admin decide, may grant a different level than asked,
+    change it later, or revoke it. A requester who is already a read grantee may ask again for
+    write; approving that supersedes (revokes) the read grant.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        DENIED = "denied", "Denied"
+        REVOKED = "revoked", "Revoked"
+
+    class Level(models.TextChoices):
+        READ = "read", "Read-only"
+        WRITE = "write", "Full access"
+
+    loan = models.ForeignKey(Loan, on_delete=models.CASCADE, related_name="access_requests")
+    requester = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="loan_access_requests",
+    )
+    message = models.TextField(blank=True)
+    # What the requester asked for, and what was granted (the approver may pick differently).
+    requested_level = models.CharField(max_length=10, choices=Level.choices, default=Level.READ)
+    level = models.CharField(max_length=10, choices=Level.choices, default=Level.READ)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.TextField(blank=True)
+    revoked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    # Set when the requester withdraws a pending request; it then no longer counts as pending.
+    is_deleted = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["loan", "requester"], condition=models.Q(status="pending", is_deleted=False),
+                name="unique_pending_access_request",
+            ),
+            models.UniqueConstraint(
+                fields=["loan", "requester"], condition=models.Q(status="approved", is_deleted=False),
+                name="unique_active_access_grant",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.requester} -> {self.loan} ({self.status})"
+
+    @classmethod
+    def grants_for(cls, user):
+        """The user's active grants; every visibility rule ORs these in."""
+        return cls.objects.filter(requester=user, status=cls.Status.APPROVED, is_deleted=False)
 
 
 class LoanNote(models.Model):

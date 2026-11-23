@@ -53,7 +53,12 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
         return chat
 
     def send_message(self, content):
-        message = ChatService.send_message(self.get_chat(content), self.user, content.get("body"))
+        from loan.views import loan_write_allowed  # here: loan.views imports this app's services
+
+        chat = self.get_chat(content)
+        if chat.kind == chat.Kind.LOAN and not loan_write_allowed(self.user, chat.loan):
+            raise ChatError("You have read-only access to this loan.")
+        message = ChatService.send_message(chat, self.user, content.get("body"))
         return {"message": MessageSerializer(message).data}
 
     def mark_read(self, content):

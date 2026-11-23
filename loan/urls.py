@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import document_views, draw_views, note_views, page_views, task_views, views
+from . import access_views, document_views, draw_views, note_views, page_views, task_views, views
 
 app_name = "loan"
 
@@ -8,6 +8,13 @@ urlpatterns = [
     path("", views.LoanListView.as_view(), name="loan_list"),
     path("from-opportunity/", views.LoanFromOpportunityView.as_view(), name="loan_from_opportunity"),
     path("stages/", views.LoanStagesView.as_view(), name="loan_stages"),
+    # Access requests (staff asking to see loans they aren't on)
+    path("search/", access_views.LoanSearchView.as_view(), name="loan_search"),
+    path("access-requests/", access_views.LoanAccessRequestListCreateView.as_view(), name="access_request_list"),
+    path("access-requests/<int:pk>/", access_views.LoanAccessRequestDetailView.as_view(),
+         name="access_request_detail"),
+    path("access-requests/<int:pk>/decide/", access_views.LoanAccessRequestDecideView.as_view(),
+         name="access_request_decide"),
     path("tasks/", task_views.TaskListView.as_view(), name="task_list"),
     path("tasks/manual/", task_views.StaffTaskCreateView.as_view(), name="staff_task_create"),
     path("tasks/manual/<int:pk>/", task_views.StaffTaskDetailView.as_view(), name="staff_task_detail"),

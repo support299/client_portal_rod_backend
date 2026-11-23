@@ -3,6 +3,7 @@ from django.db.models import Q, Value
 from django.db.models.functions import Concat
 from django.shortcuts import get_object_or_404
 from rest_framework import status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.generics import ListAPIView, RetrieveUpdateAPIView
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -15,7 +16,7 @@ from loan.document_views import GHL_ERRORS, ghl_failed
 from loan.models import DocumentRequest, LoanDocument
 from loan.serializers import DocumentRequestCreateSerializer, LoanDocumentUploadSerializer
 from loan.services import DocumentService
-from loan.views import visible_loans
+from loan.views import CanWriteLoan, loan_write_allowed, visible_loans
 
 from .models import Chat
 from .serializers import (
@@ -34,9 +35,17 @@ def chat_for(user, pk):
     return get_object_or_404(visible_chats(user).select_related("loan"), pk=pk)
 
 
-def loan_chat_for(user, pk):
-    """The loan chat if the user can see it (404 otherwise); files and requests belong to a loan."""
+def writable_chat_for(user, pk):
+    """chat_for, refusing (403) a loan chat the user may only read (see loan_write_allowed)."""
     chat = chat_for(user, pk)
+    if chat.kind == Chat.Kind.LOAN and not loan_write_allowed(user, chat.loan):
+        raise PermissionDenied(CanWriteLoan.message)
+    return chat
+
+
+def loan_chat_for(user, pk):
+    """The writable loan chat (404 if unseen, 403 if read-only); files and requests belong to a loan."""
+    chat = writable_chat_for(user, pk)
     if chat.kind != Chat.Kind.LOAN:
         raise ChatError("Files and document requests can only be sent in a loan chat.")
     return chat
@@ -151,7 +160,7 @@ class ChatMessagesView(APIView):
         return Response({"results": MessageSerializer(page, many=True).data, "has_more": has_more})
 
     def post(self, request, pk):
-        chat = chat_for(request.user, pk)
+        chat = writable_chat_for(request.user, pk)
         serializer = SendMessageSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:

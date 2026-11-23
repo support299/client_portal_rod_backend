@@ -17,7 +17,7 @@ from ghl.services import GHLAPIError, GHLService, MediaService
 from notifications.models import Notification
 from notifications.services import NotificationService, loan_officer_ids
 
-from .models import DocumentRequest, DocumentType, Loan, LoanDocument, LoanOfficer
+from .models import DocumentRequest, DocumentType, Loan, LoanDocument, LoanNumberCounter, LoanOfficer
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,19 @@ class LoanService:
             role=User.Role.BORROWER,
         )
         return user, True
+
+    @staticmethod
+    def next_loan_number(year=None):
+        """The next LN-<year>-<nnnn> number, locking the year's counter row.
+
+        Call inside a transaction: the lock is held until it commits, so two loans created at
+        once can't get the same number.
+        """
+        year = year or timezone.now().year
+        counter, _ = LoanNumberCounter.objects.select_for_update().get_or_create(year=year)
+        counter.last += 1
+        counter.save(update_fields=["last"])
+        return Loan.format_number(year, counter.last)
 
     @staticmethod
     @transaction.atomic
@@ -126,6 +139,7 @@ class LoanService:
         loan = Loan.objects.create(
             opportunity=opportunity,
             borrower=borrower,
+            loan_number=LoanService.next_loan_number(),
             created_by=created_by,
         )
         LoanService.add_ghl_assignee(loan, actor=created_by)

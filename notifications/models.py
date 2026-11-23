@@ -17,6 +17,10 @@ class Notification(models.Model):
         DOCUMENT_UPLOADED = "document_uploaded", "Document uploaded"
         DOCUMENT_REVIEWED = "document_reviewed", "Document reviewed"
         LOAN_ASSIGNED = "loan_assigned", "Added to a loan"
+        ACCESS_REQUESTED = "access_requested", "Loan access requested"
+        ACCESS_GRANTED = "access_granted", "Loan access granted"
+        ACCESS_DENIED = "access_denied", "Loan access denied"
+        ACCESS_REVOKED = "access_revoked", "Loan access revoked"
 
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications",

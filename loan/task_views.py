@@ -9,9 +9,9 @@ from rest_framework.views import APIView
 
 from accounts.views import IsStaffMember
 
-from .models import DocumentRequest, DrawRequest, LoanDocument, StaffTask
+from .models import DocumentRequest, DrawRequest, LoanAccessRequest, LoanDocument, StaffTask
 from .serializers import LoanDocumentSerializer, StaffTaskSerializer
-from .views import visible_loans
+from .views import CanWriteLoan, loan_write_allowed, visible_loans
 
 # How far back the "Done" list reaches.
 DONE_DAYS = 14
@@ -32,6 +32,7 @@ def user_name(user):
 def loan_summary(loan):
     return {
         "id": loan.pk,
+        "loan_number": loan.loan_number,
         "name": str(loan),
         "borrower": user_name(loan.borrower),
     }
@@ -57,8 +58,12 @@ class TaskListView(APIView):
     Manual tasks (StaffTask, type "manual") ride along: open ones in open, completed ones in done.
     They open and close by hand instead (see StaffTaskCreateView / StaffTaskDetailView).
 
+    Access requests (type "access_request") you may decide ride along too: pending ones in
+    open, decided ones in done. Officers see those on their loans; admins see every one.
+
     Query params: scope=mine (default; loans you're an officer on, manual tasks assigned to you)
-    or all (admins: every loan and everyone's tasks).
+    or all (admins: every loan and everyone's tasks). Loans you were merely granted access to
+    bring no review tasks.
     Returns {"open": [...], "done": [...]}, newest first; done is from the last DONE_DAYS days.
     """
 
@@ -139,6 +144,27 @@ class TaskListView(APIView):
                 "created_by": user_name(task.created_by),
             })
 
+        # Access requests follow who may decide them: the loan's officers and admins.
+        access = LoanAccessRequest.objects.filter(is_deleted=False).select_related(
+            "loan__opportunity", "loan__borrower", "requester", "decided_by",
+        )
+        if not user.is_app_admin:
+            access = access.filter(
+                loan__officer_assignments__officer=user, loan__officer_assignments__is_deleted=False,
+            ).distinct()
+        for req in access.filter(status=LoanAccessRequest.Status.PENDING):
+            open_tasks.append({
+                "id": f"access-{req.pk}",
+                "type": "access_request",
+                "title": f"{user_name(req.requester)} requests {req.get_requested_level_display().lower()}",
+                "message": req.message,
+                "loan": loan_summary(req.loan),
+                "at": req.created_at,
+                "access_request": req.pk,
+                "requested_level": req.requested_level,
+                "requester": {"id": req.requester_id, "full_name": user_name(req.requester)},
+            })
+
         since = timezone.now() - timedelta(days=DONE_DAYS)
         done = []
         reviewed = LoanDocument.objects.filter(
@@ -169,6 +195,20 @@ class TaskListView(APIView):
                 "by": user_name(task.completed_by),
             })
 
+        decided = (LoanAccessRequest.Status.APPROVED, LoanAccessRequest.Status.DENIED)
+        for req in access.filter(status__in=decided, decided_at__gte=since):
+            approved = req.status == LoanAccessRequest.Status.APPROVED
+            done.append({
+                "id": f"access-{req.pk}",
+                "type": "access_request",
+                "title": f'{"Approved" if approved else "Denied"}: '
+                         f'{req.get_level_display().lower() if approved else "access"} for {user_name(req.requester)}',
+                "outcome": req.status,
+                "loan": loan_summary(req.loan),
+                "at": req.decided_at,
+                "by": user_name(req.decided_by),
+            })
+
         open_tasks.sort(key=lambda t: t["at"], reverse=True)
         done.sort(key=lambda t: t["at"], reverse=True)
         done = done[:DONE_LIMIT]
@@ -181,7 +221,7 @@ class StaffTaskCreateView(CreateAPIView):
     """POST a manual task for yourself or a teammate.
 
     Body: title, assigned_to_id, and optionally note, loan, due_date.
-    A loan-linked task must be on a loan you can see.
+    A loan-linked task must be on a loan you can see and may change (not read-only access).
     """
 
     permission_classes = [IsStaffMember]
@@ -191,6 +231,8 @@ class StaffTaskCreateView(CreateAPIView):
         loan = serializer.validated_data.get("loan")
         if loan and not visible_loans(self.request.user).filter(pk=loan.pk).exists():
             raise PermissionDenied("You can't add a task to a loan you don't have access to.")
+        if loan and not loan_write_allowed(self.request.user, loan):
+            raise PermissionDenied(CanWriteLoan.message)
         serializer.save(created_by=self.request.user)
 
 

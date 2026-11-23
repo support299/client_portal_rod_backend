@@ -1,10 +1,12 @@
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, OuterRef, Q, Subquery
+from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q, Subquery, Value
+from django.http import Http404
 from rest_framework import status
+from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.generics import ListAPIView, RetrieveUpdateAPIView
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -14,7 +16,7 @@ from ghl.outbound import update_opportunity_in_ghl
 from ghl.services import GHLAPIError
 from ghl.views import visible_opportunities
 
-from .models import Loan, LoanOfficer
+from .models import Loan, LoanAccessRequest, LoanOfficer
 from .serializers import (
     BorrowerLoanSerializer, BrokerLoanSerializer, LoanDetailSerializer, LoanSerializer, LoanUpdateSerializer,
 )
@@ -24,7 +26,9 @@ from .services import LoanConversionError, LoanService
 def visible_loans(user):
     """Admins see every loan, borrowers their own loans, brokers their clients' loans,
     other staff the loans assigned to them. Draw specialists also see every loan in the
-    Post Closing stage (settings.POST_CLOSING_STAGE_ID)."""
+    Post Closing stage (settings.POST_CLOSING_STAGE_ID). Staff also see loans they were
+    granted access to (LoanAccessRequest, approved); whether they may change them is
+    loan_write_allowed's call."""
     ghl_assignee = GHLUser.objects.filter(
         user_id=OuterRef("opportunity__assigned_to"), account__isnull=False,
     ).values("account")[:1]
@@ -34,16 +38,87 @@ def visible_loans(user):
         .prefetch_related("officer_assignments__officer__ghl_user")
         .annotate(ghl_assignee_id=Subquery(ghl_assignee))
     )
+    # can_write: the same answer as loan_write_allowed, computed in the list query itself
+    # (correlated subqueries, no extra round trips) so serializers can report read_only per row.
+    if user.is_app_admin or user.is_portal_user:
+        qs = qs.annotate(can_write=Value(True, output_field=BooleanField()))
     if user.is_app_admin:
         return qs
     if user.role == user.Role.BORROWER:
         return qs.filter(borrower=user)
     if user.role == user.Role.BROKER:
         return qs.filter(borrower__broker=user)
-    access = Exists(LoanOfficer.objects.filter(loan=OuterRef("pk"), officer=user, is_deleted=False))
+    grants = LoanAccessRequest.grants_for(user).filter(loan=OuterRef("pk"))
+    can_write = Exists(LoanOfficer.objects.filter(loan=OuterRef("pk"), officer=user, is_deleted=False))
     if user.role == user.Role.DRAW_SPECIALIST:
-        access |= Q(opportunity__pipeline_stage_id=settings.POST_CLOSING_STAGE_ID)
-    return qs.filter(access)
+        can_write |= Q(opportunity__pipeline_stage_id=settings.POST_CLOSING_STAGE_ID)
+    access = can_write | Exists(grants)
+    can_write |= Exists(grants.filter(level=LoanAccessRequest.Level.WRITE))
+    return qs.filter(access).annotate(can_write=ExpressionWrapper(can_write, output_field=BooleanField()))
+
+
+def loan_write_allowed(user, loan):
+    """Whether the user may change the loan (edit it, upload, note, draw, chat, task).
+
+    Portal users keep their own trims elsewhere; admins, the loan's officers, draw specialists
+    on a Post Closing loan and write-level grantees may; read-level grantees may only look.
+    A loan from visible_loans carries the answer as `can_write`; others are checked here.
+    """
+    if user.is_portal_user or user.is_app_admin:
+        return True
+    if hasattr(loan, "can_write"):
+        return bool(loan.can_write)
+    if loan.officer_assignments.filter(officer=user, is_deleted=False).exists():
+        return True
+    if user.role == user.Role.DRAW_SPECIALIST and loan.opportunity.pipeline_stage_id == settings.POST_CLOSING_STAGE_ID:
+        return True
+    return LoanAccessRequest.grants_for(user).filter(loan=loan, level=LoanAccessRequest.Level.WRITE).exists()
+
+
+class CanWriteLoan(BasePermission):
+    """For views with a `loan` attribute (LoanScopedMixin): reads pass, writes need loan_write_allowed."""
+
+    message = "You have read-only access to this loan."
+
+    def has_permission(self, request, view):
+        return request.method in SAFE_METHODS or loan_write_allowed(request.user, view.loan)
+
+
+class LoanAccessRequired(APIException):
+    """403 for staff opening a loan they can see exists but aren't on; the body tells the
+    frontend to offer a Request access form."""
+
+    status_code = status.HTTP_403_FORBIDDEN
+    default_code = "loan_access_required"
+
+    def __init__(self, payload):
+        # Keep the payload as is (ids stay numbers); APIException would turn every value into a string.
+        self.detail = payload
+
+
+def loan_or_access_required(user, pk):
+    """The loan if the user can see it. Otherwise 404 for portal users and missing/deleted
+    loans, and 403 loan_access_required for staff, with the loan's id, number and name and
+    their pending request id (if any) in the body."""
+    loan = visible_loans(user).filter(pk=pk).first()
+    if loan is not None:
+        return loan
+    if user.is_portal_user:
+        raise Http404
+    target = Loan.objects.filter(pk=pk, is_deleted=False).select_related("opportunity").first()
+    if target is None:
+        raise Http404
+    pending = (
+        LoanAccessRequest.objects.filter(
+            loan=target, requester=user, status=LoanAccessRequest.Status.PENDING, is_deleted=False,
+        ).values_list("pk", flat=True).first()
+    )
+    raise LoanAccessRequired({
+        "detail": "You don't have access to this loan.",
+        "code": "loan_access_required",
+        "loan": {"id": target.pk, "loan_number": target.loan_number, "name": str(target)},
+        "pending_request": pending,
+    })
 
 
 def loan_read_serializer(user, detail=False):
@@ -140,15 +215,19 @@ class LoanListView(ListAPIView):
             qs = qs.filter(officer_assignments__officer=params["loan_officer"], officer_assignments__is_deleted=False)
         search = params.get("search", "").strip()
         if search:
-            qs = qs.filter(Q(opportunity__name__icontains=search) | Q(borrower__email__icontains=search))
+            qs = qs.filter(
+                Q(opportunity__name__icontains=search) | Q(borrower__email__icontains=search)
+                | Q(loan_number__icontains=search)
+            )
         return qs.order_by("-created_at", "-id")
 
 
 class LoanDetailView(RetrieveUpdateAPIView):
     """Get (GET) or edit (PATCH partial, PUT full) one loan.
 
-    Anyone gets a 404 for loans they can't see (see visible_loans). Borrowers are read-only;
-    non-admin staff can't change the officers.
+    Portal users get a 404 for loans they can't see (see visible_loans); staff get a 403 with
+    code loan_access_required so they can ask for access. Borrowers and read-level grantees are
+    read-only; non-admin staff can't change the officers.
     Editable: loan_officers (the team), main_officer (a team member with a GHL user, who becomes
     the opportunity's assigned user in GHL), and name / loan_amount / expected_close_date.
     main_officer and the last three belong to the GHL opportunity, so they are pushed to GHL
@@ -162,6 +241,13 @@ class LoanDetailView(RetrieveUpdateAPIView):
 
     def get_queryset(self):
         return visible_loans(self.request.user)
+
+    def get_object(self):
+        loan = loan_or_access_required(self.request.user, self.kwargs["pk"])
+        if self.request.method not in SAFE_METHODS and not loan_write_allowed(self.request.user, loan):
+            raise PermissionDenied(CanWriteLoan.message)
+        self.check_object_permissions(self.request, loan)
+        return loan
 
     def get_serializer_class(self):
         if self.request.method in ("PUT", "PATCH"):

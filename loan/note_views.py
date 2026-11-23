@@ -5,6 +5,7 @@ from accounts.views import IsStaffMember
 
 from .document_views import LoanScopedMixin
 from .serializers import LoanNoteSerializer
+from .views import CanWriteLoan
 
 
 def loan_notes(loan):
@@ -12,9 +13,10 @@ def loan_notes(loan):
 
 
 class LoanNoteMixin(LoanScopedMixin):
-    """Notes are internal: staff only, so admins and the loan's officers (see visible_loans)."""
+    """Notes are internal: staff only, so admins, the loan's officers and staff granted access
+    (see visible_loans); read-level grantees can read but not write (see loan_write_allowed)."""
 
-    permission_classes = [IsStaffMember]
+    permission_classes = [IsStaffMember, CanWriteLoan]
     serializer_class = LoanNoteSerializer
 
     def get_queryset(self):

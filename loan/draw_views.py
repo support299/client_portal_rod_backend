@@ -14,6 +14,7 @@ from .models import DrawRequestStatusChange, LoanDocument
 from .serializers import (
     DrawRequestCreateSerializer, DrawRequestSerializer, DrawRequestUpdateSerializer, DrawStatusSerializer,
 )
+from .views import CanWriteLoan
 
 
 def loan_draws(loan, user):
@@ -42,13 +43,14 @@ class DrawErrorMixin:
 class DrawRequestListView(DrawErrorMixin, LoanScopedMixin, ListCreateAPIView):
     """GET a loan's draws, each with its files and status history; POST submits a new draw.
 
-    Borrowers submit draws on their own loans; staff may submit for the borrower.
+    Borrowers submit draws on their own loans; staff may submit for the borrower (not
+    read-level grantees, see loan_write_allowed).
     Query params (optional): status.
     POST body: amount_requested, borrower_comment. 400 if it's more than the loan has left, or
     the loan has no holdback. Upload files afterwards to the loan's documents with draw=<id>.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, CanWriteLoan]
 
     def get_serializer_class(self):
         if self.request.method == "POST":
@@ -82,7 +84,7 @@ class DrawRequestDetailView(DrawErrorMixin, LoanScopedMixin, RetrieveUpdateDestr
     def get_permissions(self):
         if self.request.method == "DELETE":
             return [IsAppAdmin()]
-        return [IsAuthenticated()]
+        return [IsAuthenticated(), CanWriteLoan()]
 
     def get_queryset(self):
         return loan_draws(self.loan, self.request.user)
@@ -104,7 +106,7 @@ class DrawRequestStatusView(DrawErrorMixin, LoanScopedMixin, APIView):
     what the user may send: borrowers may only resubmit after needs_info or cancel early.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, CanWriteLoan]
 
     def post(self, request, loan_pk, pk):
         draw = get_object_or_404(self.loan.draws.filter(is_deleted=False), pk=pk)

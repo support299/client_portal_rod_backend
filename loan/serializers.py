@@ -9,8 +9,8 @@ from ghl.services import CustomFieldService
 
 from .draw_services import DrawService
 from .models import (
-    DocumentRequest, DocumentType, DrawRequest, DrawRequestStatusChange, Loan, LoanDocument, LoanNote,
-    StaffTask,
+    DocumentRequest, DocumentType, DrawRequest, DrawRequestStatusChange, Loan, LoanAccessRequest, LoanDocument,
+    LoanNote, StaffTask,
 )
 from .services import DocumentService
 
@@ -47,17 +47,26 @@ class LoanSerializer(serializers.ModelSerializer):
     # The status is the opportunity's stage in the loan pipeline: the id is the stable key, the name the label.
     status = serializers.CharField(source="opportunity.pipeline_stage_id", read_only=True)
     status_label = serializers.CharField(source="opportunity.stage.name", read_only=True, allow_null=True)
+    # True when the viewer may only look (granted read-only access): the UI hides its write controls.
+    # Read from visible_loans' can_write annotation, so the list costs no extra queries.
+    read_only = serializers.SerializerMethodField()
 
     class Meta:
         model = Loan
         fields = [
-            "id", "opportunity", "contact", "borrower", "loan_officers", "loan_officer", "status", "status_label",
-            "name", "loan_amount", "location_id", "pipeline_id", "pipeline_name",
+            "id", "loan_number", "opportunity", "contact", "borrower", "loan_officers", "loan_officer", "status",
+            "status_label", "name", "loan_amount", "location_id", "pipeline_id", "pipeline_name",
             "pipeline_stage_id", "stage_name", "opportunity_status", "source", "assigned_to",
             "lost_reason_id", "expected_close_date", "custom_fields", "holdback_amount", "created_by",
-            "created_at", "updated_at",
+            "created_at", "updated_at", "read_only",
         ]
         read_only_fields = fields
+
+    def get_read_only(self, obj):
+        from .views import loan_write_allowed  # views imports this module
+
+        request = self.context.get("request")
+        return bool(request) and not loan_write_allowed(request.user, obj)
 
 
 class LoanContactSerializer(serializers.ModelSerializer):
@@ -134,8 +143,8 @@ class BorrowerLoanSerializer(serializers.ModelSerializer):
     class Meta:
         model = Loan
         fields = [
-            "id", "name", "loan_amount", "status", "status_label", "expected_close_date", "holdback_amount",
-            "loan_officers", "loan_officer", "created_at", "updated_at",
+            "id", "loan_number", "name", "loan_amount", "status", "status_label", "expected_close_date",
+            "holdback_amount", "loan_officers", "loan_officer", "created_at", "updated_at",
         ]
         read_only_fields = fields
 
@@ -606,3 +615,92 @@ class StaffTaskSerializer(serializers.ModelSerializer):
             validated_data["completed_at"] = timezone.now() if completed else None
             validated_data["completed_by"] = self.context["request"].user if completed else None
         return super().update(instance, validated_data)
+
+
+class LoanAccessRequestSerializer(serializers.ModelSerializer):
+    """A request for access to a loan, and the grant it became once approved (read-only view).
+
+    can_decide: the viewer is an officer on the loan or an admin. is_mine: the viewer asked.
+    """
+
+    loan_number = serializers.CharField(source="loan.loan_number", read_only=True)
+    loan_name = serializers.SerializerMethodField()
+    loan_borrower = DocumentUserSerializer(source="loan.borrower", read_only=True)
+    requester = DocumentUserSerializer(read_only=True)
+    decided_by = DocumentUserSerializer(read_only=True)
+    revoked_by = DocumentUserSerializer(read_only=True)
+    can_decide = serializers.SerializerMethodField()
+    is_mine = serializers.SerializerMethodField()
+
+    class Meta:
+        model = LoanAccessRequest
+        fields = [
+            "id", "loan", "loan_number", "loan_name", "loan_borrower", "requester", "message",
+            "requested_level", "level", "status", "decided_by", "decided_at", "decision_note",
+            "revoked_by", "revoked_at", "can_decide", "is_mine", "created_at", "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_loan_name(self, obj):
+        return str(obj.loan)
+
+    def get_can_decide(self, obj):
+        from .access_services import LoanAccessService
+
+        return LoanAccessService.can_decide(self.context["request"].user, obj.loan)
+
+    def get_is_mine(self, obj):
+        return obj.requester_id == self.context["request"].user.pk
+
+
+class LoanAccessRequestCreateSerializer(serializers.Serializer):
+    loan = serializers.PrimaryKeyRelatedField(queryset=Loan.objects.filter(is_deleted=False))
+    level = serializers.ChoiceField(choices=LoanAccessRequest.Level.choices, default=LoanAccessRequest.Level.READ)
+    message = serializers.CharField(required=False, allow_blank=True, max_length=2000, default="")
+
+
+class LoanAccessDecisionSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(choices=["approve", "deny"])
+    # Approve only; defaults to the level the requester asked for.
+    level = serializers.ChoiceField(choices=LoanAccessRequest.Level.choices, required=False)
+    note = serializers.CharField(required=False, allow_blank=True, max_length=2000, default="")
+
+
+class LoanAccessLevelSerializer(serializers.Serializer):
+    level = serializers.ChoiceField(choices=LoanAccessRequest.Level.choices)
+
+
+class LoanSearchResultSerializer(serializers.Serializer):
+    """A row of the staff-wide loan search: enough to recognise a loan and ask for access.
+
+    access_level: officer (you're on it, or an admin / draw specialist in Post Closing),
+    write or read (granted), or null (no access). pending_request: your open request's id.
+    Expects the queryset annotated by LoanSearchView.
+    """
+
+    id = serializers.IntegerField()
+    loan_number = serializers.CharField()
+    name = serializers.SerializerMethodField()
+    borrower_name = serializers.SerializerMethodField()
+    officer_names = serializers.SerializerMethodField()
+    stage_name = serializers.CharField(source="opportunity.stage.name", default=None)
+    has_access = serializers.BooleanField()
+    access_level = serializers.SerializerMethodField()
+    pending_request = serializers.IntegerField(allow_null=True)
+
+    def get_name(self, obj):
+        return str(obj)
+
+    def get_borrower_name(self, obj):
+        return obj.borrower.get_full_name().strip() or obj.borrower.email
+
+    def get_officer_names(self, obj):
+        return [
+            a.officer.get_full_name().strip() or a.officer.email
+            for a in obj.officer_assignments.all() if not a.is_deleted
+        ]
+
+    def get_access_level(self, obj):
+        if not obj.has_access:
+            return None
+        return obj.granted_level or "officer"

@@ -9,7 +9,7 @@ from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from loan.models import DocumentRequest, Loan, LoanDocument, LoanOfficer
+from loan.models import DocumentRequest, Loan, LoanAccessRequest, LoanDocument, LoanOfficer
 
 from .models import Chat, ChatMember, ChatRead, Message
 
@@ -35,8 +35,8 @@ def admin_ids():
 
 def visible_chats(user):
     """Admins see every chat; borrowers their loans' chats; brokers their clients' loans' chats;
-    other staff the chats of loans they're on (draw specialists also those in the Post Closing
-    stage). Non-borrowers also see the groups and direct
+    other staff the chats of loans they're on or were granted access to (draw specialists also
+    those in the Post Closing stage). Non-borrowers also see the groups and direct
     messages they're a member of."""
     qs = Chat.objects.filter(is_deleted=False).exclude(kind=Chat.Kind.LOAN, loan__is_deleted=True)
     if user.is_app_admin:
@@ -47,6 +47,7 @@ def visible_chats(user):
     if user.role == user.Role.BROKER:
         return qs.filter(Q(kind=Chat.Kind.LOAN, loan__borrower__broker=user) | Exists(member))
     loan_access = Exists(LoanOfficer.objects.filter(loan=OuterRef("loan"), officer=user, is_deleted=False))
+    loan_access |= Exists(LoanAccessRequest.grants_for(user).filter(loan=OuterRef("loan")))
     if user.role == user.Role.DRAW_SPECIALIST:
         loan_access |= Q(loan__opportunity__pipeline_stage_id=settings.POST_CLOSING_STAGE_ID)
     return qs.filter((Q(kind=Chat.Kind.LOAN) & loan_access) | Exists(member))
@@ -101,12 +102,18 @@ def messages_queryset():
 class ChatService:
     @staticmethod
     def participant_ids(chat):
-        """Users who get live events for a chat: its participants plus admins."""
+        """Users who get live events for a chat: its participants plus admins. For a loan chat
+        that's the borrower, the officers and staff granted access to the loan."""
         if chat.kind == Chat.Kind.LOAN:
             ids = {chat.loan.borrower_id}
             ids.update(
                 LoanOfficer.objects.filter(loan_id=chat.loan_id, is_deleted=False)
                 .values_list("officer_id", flat=True)
+            )
+            ids.update(
+                LoanAccessRequest.objects.filter(
+                    loan_id=chat.loan_id, status=LoanAccessRequest.Status.APPROVED, is_deleted=False,
+                ).values_list("requester_id", flat=True)
             )
         else:
             ids = set(chat.members.filter(is_deleted=False).values_list("user_id", flat=True))
@@ -146,7 +153,10 @@ class ChatService:
         elif user.role == user.Role.BROKER:
             loans = loans.filter(borrower__broker=user)
         elif not user.is_app_admin:
-            loans = loans.filter(officer_assignments__officer=user, officer_assignments__is_deleted=False)
+            loans = loans.filter(
+                Exists(LoanOfficer.objects.filter(loan=OuterRef("pk"), officer=user, is_deleted=False))
+                | Exists(LoanAccessRequest.grants_for(user).filter(loan=OuterRef("pk")))
+            )
         Chat.objects.bulk_create(
             [Chat(kind=Chat.Kind.LOAN, loan_id=pk) for pk in loans.values_list("pk", flat=True).distinct()],
             ignore_conflicts=True,

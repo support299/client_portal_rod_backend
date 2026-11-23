@@ -1,4 +1,3 @@
-from django.shortcuts import get_object_or_404
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -11,7 +10,7 @@ from .serializers import (
     DocumentRequestSerializer, DocumentTypeSerializer, DrawRequestSerializer, LoanDetailSerializer,
     LoanDocumentSerializer, LoanNoteSerializer,
 )
-from .views import loan_stages, visible_loans
+from .views import loan_or_access_required, loan_stages
 
 
 class LoanPageView(APIView):
@@ -25,14 +24,15 @@ class LoanPageView(APIView):
       document_requests, documents /api/loans/<pk>/document-requests/, .../documents/
       document_types     /api/loans/document-types/
       notes              /api/loans/<pk>/notes/
-    404 for loans the user can't see (see visible_loans).
+    404 for missing loans; 403 loan_access_required for loans the user isn't on (see
+    loan_or_access_required), so the page can offer to request access.
     """
 
     permission_classes = [IsStaffMember]
 
     def get(self, request, pk):
         user = request.user
-        loan = get_object_or_404(visible_loans(user), pk=pk)
+        loan = loan_or_access_required(user, pk)
         context = {"request": request, "loan": loan}
         return Response({
             "loan": LoanDetailSerializer(loan, context=context).data,

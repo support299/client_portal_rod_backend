@@ -26,7 +26,7 @@ from .serializers import (
     LoanDocumentUploadSerializer,
 )
 from .services import DocumentError, DocumentService
-from .views import visible_loans
+from .views import CanWriteLoan, visible_loans
 
 # Raised while pushing a file to GHL media.
 GHL_ERRORS = (GHLAPIError, GHLAuthError, GHLToken.DoesNotExist, requests.RequestException)
@@ -97,12 +97,13 @@ class LoanScopedMixin:
 
 
 class StaffWritesMixin:
-    """Anyone who can see the loan may read; only staff may change things."""
+    """Anyone who can see the loan may read; only staff who may write the loan may change things
+    (read-level grantees can't, see loan_write_allowed)."""
 
     def get_permissions(self):
         if self.request.method in SAFE_METHODS:
             return [IsAuthenticated()]
-        return [IsStaffMember()]
+        return [IsStaffMember(), CanWriteLoan()]
 
 
 # Document types

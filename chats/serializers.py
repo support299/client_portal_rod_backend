@@ -81,14 +81,24 @@ class ChatSerializer(serializers.ModelSerializer):
     members = serializers.SerializerMethodField()
     unread_count = serializers.IntegerField(read_only=True, default=0)
     last_message = serializers.SerializerMethodField()
+    # Loan chats: true when the viewer may only read the loan (granted read-only access).
+    read_only = serializers.SerializerMethodField()
 
     class Meta:
         model = Chat
         fields = [
             "id", "kind", "title", "name", "loan", "loan_name", "borrower", "members",
-            "unread_count", "last_message", "last_message_at", "created_at",
+            "unread_count", "last_message", "last_message_at", "created_at", "read_only",
         ]
         read_only_fields = fields
+
+    def get_read_only(self, chat):
+        from loan.views import loan_write_allowed  # loan.views imports this app
+
+        request = self.context.get("request")
+        if chat.kind != Chat.Kind.LOAN or request is None:
+            return False
+        return not loan_write_allowed(request.user, chat.loan)
 
     def _members(self, chat):
         members = getattr(chat, "active_members", None)
