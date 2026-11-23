@@ -382,10 +382,6 @@ class DrawRequest(models.Model):
     borrower_comment = models.TextField(blank=True)
     # Shown to the borrower on needs_info / rejected.
     staff_note = models.TextField(blank=True)
-    inspector = models.CharField(max_length=255, blank=True)
-    inspection_date = models.DateField(null=True, blank=True)
-    # Wire / ACH reference.
-    funding_reference = models.CharField(max_length=100, blank=True)
     # The borrower, or staff submitting for them.
     submitted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,

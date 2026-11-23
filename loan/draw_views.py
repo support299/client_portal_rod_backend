@@ -102,7 +102,7 @@ class DrawRequestStatusView(DrawErrorMixin, LoanScopedMixin, APIView):
     """POST moves a draw to a new status; the change is logged and posted in the loan chat.
 
     Body: status, note (optional reason), amount_approved (staff; required to approve unless
-    already set), funding_reference (staff, when funding). The draw's allowed_statuses lists
+    already set). The draw's allowed_statuses lists
     what the user may send: borrowers may only resubmit after needs_info or cancel early.
     """
 
@@ -115,7 +115,7 @@ class DrawRequestStatusView(DrawErrorMixin, LoanScopedMixin, APIView):
         data = serializer.validated_data
         DrawService.change_status(
             draw, data["status"], request.user, note=data["note"],
-            amount_approved=data.get("amount_approved"), funding_reference=data.get("funding_reference"),
+            amount_approved=data.get("amount_approved"),
         )
         draw = loan_draws(self.loan, request.user).get(pk=pk)
         return Response(DrawRequestSerializer(draw, context={"request": request, "loan": self.loan}).data)

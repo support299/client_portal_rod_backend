@@ -74,8 +74,6 @@ class DrawService:
     def status_message(draw, to_status, note=""):
         amount = draw.amount_approved if to_status in (Status.APPROVED, Status.FUNDED) else draw.amount_requested
         lines = [f"Draw #{draw.number} (${amount:,.2f}): {Status(to_status).label}"]
-        if to_status == Status.FUNDED and draw.funding_reference:
-            lines.append(f"Reference: {draw.funding_reference}")
         if note:
             lines.append(note)
         return "\n".join(lines)
@@ -131,7 +129,7 @@ class DrawService:
 
     @staticmethod
     @transaction.atomic
-    def change_status(draw, to_status, user, note="", amount_approved=None, funding_reference=None):
+    def change_status(draw, to_status, user, note="", amount_approved=None):
         """Move a draw to `to_status` if the user may, log it, and post it in the loan chat.
 
         Approving needs an approved amount (sent here, or already on the draw) that fits the
@@ -156,9 +154,6 @@ class DrawService:
         elif from_status not in DrawRequest.OPEN_STATUSES and to_status in DrawRequest.OPEN_STATUSES:
             # Reopening a rejected draw takes its money out of the holdback again.
             DrawService.check_available(loan, draw.amount_requested, exclude=draw)
-        if funding_reference is not None:
-            draw.funding_reference = funding_reference
-            fields.append("funding_reference")
         if note and to_status in (Status.NEEDS_INFO, Status.REJECTED):
             draw.staff_note = note
             fields.append("staff_note")

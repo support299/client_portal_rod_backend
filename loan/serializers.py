@@ -483,8 +483,7 @@ class DrawRequestSerializer(serializers.ModelSerializer):
         model = DrawRequest
         fields = [
             "id", "loan", "number", "status", "amount_requested", "amount_approved", "borrower_comment",
-            "staff_note", "inspector", "inspection_date", "funding_reference", "submitted_by",
-            "submitted_at", "message", "updated_at", "allowed_statuses", "files", "status_changes",
+            "staff_note", "submitted_by", "submitted_at", "message", "updated_at", "allowed_statuses", "files", "status_changes",
         ]
         read_only_fields = fields
 
@@ -513,10 +512,7 @@ class DrawRequestUpdateSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = DrawRequest
-        fields = [
-            "amount_requested", "amount_approved", "borrower_comment", "staff_note", "inspector",
-            "inspection_date", "funding_reference",
-        ]
+        fields = ["amount_requested", "amount_approved", "borrower_comment", "staff_note"]
 
     def validate(self, attrs):
         user = self.context["request"].user
@@ -536,18 +532,17 @@ class DrawRequestUpdateSerializer(serializers.ModelSerializer):
 
 class DrawStatusSerializer(serializers.Serializer):
     """POST body to move a draw: status, and optionally a note (the reason, logged and posted in
-    chat), amount_approved (staff, needed to approve) and funding_reference (staff, on funding).
+    chat) and amount_approved (staff, needed to approve).
     """
 
     status = serializers.ChoiceField(choices=DrawRequest.Status.choices)
     note = serializers.CharField(required=False, allow_blank=True, default="")
     amount_approved = serializers.DecimalField(max_digits=14, decimal_places=2, required=False)
-    funding_reference = serializers.CharField(max_length=100, required=False, allow_blank=True)
 
     def validate(self, attrs):
         user = self.context["request"].user
-        if user.is_portal_user and ({"amount_approved", "funding_reference"} & set(attrs)):
-            raise serializers.ValidationError("Only staff can set the approved amount or funding reference.")
+        if user.is_portal_user and "amount_approved" in attrs:
+            raise serializers.ValidationError("Only staff can set the approved amount.")
         return attrs
 
 
