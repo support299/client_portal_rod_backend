@@ -7,6 +7,10 @@ import requests
 from django.conf import settings
 from django.db import transaction
 
+from ghl.client import GHLAuthError
+from ghl.models import GHLToken
+from ghl.services import ContactService, GHLAPIError
+
 from .models import PasswordLink
 
 logger = logging.getLogger(__name__)
@@ -20,14 +24,25 @@ def password_link_url(raw_token):
     return f"{settings.FRONTEND_URL.rstrip('/')}/set-password?{urlencode({'token': raw_token})}"
 
 
-@transaction.atomic
 def send_password_link(user, purpose=None, created_by=None):
-    """Issue a new link for `user` and send it; previous active links are revoked.
+    """Make sure `user` has a GHL contact, then issue a new link and send it; previous active links are revoked.
 
+    The email goes out from a GHL workflow, which needs a contact with this email, so one is
+    looked up (and created if missing) first.
     `purpose` defaults to SET for users who have never had a password, RESET otherwise.
-    Raises PasswordLinkSendError if the webhook fails; the transaction is rolled back, so the
-    user's earlier links stay valid.
+    Raises PasswordLinkSendError if the contact can't be ensured or the webhook fails; nothing is
+    sent and the user's earlier links stay valid.
     """
+    try:
+        ContactService.ensure_for_user(user, triggered_by=created_by)
+    except (GHLAPIError, GHLAuthError, GHLToken.DoesNotExist, requests.RequestException) as exc:
+        logger.error("Could not ensure a GHL contact for user %s: %s", user.pk, exc)
+        raise PasswordLinkSendError(f"GHL contact: {exc}") from exc
+    with transaction.atomic():
+        return _issue_and_send(user, purpose, created_by)
+
+
+def _issue_and_send(user, purpose, created_by):
     if purpose is None:
         purpose = PasswordLink.Purpose.RESET if user.has_usable_password() else PasswordLink.Purpose.SET
 

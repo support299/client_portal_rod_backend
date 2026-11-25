@@ -481,6 +481,58 @@ class ContactService:
         AccountLinkService.link_contacts()
         return total
 
+    @staticmethod
+    def find_by_email(token, email):
+        """Return GHL's contact data for an exact (case-insensitive) email match, or None."""
+        data = ContactService.search(token, query=email, page_limit=20)
+        for contact in data.get("contacts") or []:
+            if (contact.get("email") or "").lower() == email.lower():
+                return contact
+        return None
+
+    @staticmethod
+    def create(token, user, triggered_by=None):
+        """Create a GHL contact for `user`; if GHL says one already exists, fetch that one instead."""
+        payload = {"locationId": token.location_id, "email": user.email, "source": "Client dashboard"}
+        if user.first_name:
+            payload["firstName"] = user.first_name
+        if user.last_name:
+            payload["lastName"] = user.last_name
+        if user.phone:
+            payload["phone"] = user.phone
+        try:
+            data = GHLService.logged_request(
+                token, "POST", "/contacts/", "contact.create", triggered_by=triggered_by, json=payload,
+            )
+        except GHLAPIError as exc:
+            # A location that blocks duplicates answers 400 with the existing contact's id.
+            body = exc.body if isinstance(exc.body, dict) else {}
+            existing_id = (body.get("meta") or {}).get("contactId")
+            if exc.status_code != 400 or not existing_id:
+                raise
+            data = GHLService.json(api_request(token, "GET", f"/contacts/{existing_id}"))
+        return data.get("contact") or data
+
+    @staticmethod
+    def ensure_for_user(user, triggered_by=None):
+        """Make sure GHL has a contact for `user`'s email, creating one if not. Returns GHL's contact data.
+
+        Asks GHL directly; the local GHLContact copy is neither read nor written (the next sync
+        picks up a new contact). Raises GHLAPIError / GHLAuthError / GHLToken.DoesNotExist /
+        requests.RequestException if GHL can't be reached.
+        """
+        token = GHLToken.objects.filter(user_type="Location").exclude(location_id="").first()
+        if token is None:
+            raise GHLToken.DoesNotExist("No GHL location is connected")
+
+        contact = ContactService.find_by_email(token, user.email)
+        if contact is None:
+            contact = ContactService.create(token, user, triggered_by=triggered_by)
+            logger.info("Created GHL contact %s for user %s", contact.get("id"), user.pk)
+        else:
+            logger.info("Found GHL contact %s for user %s", contact.get("id"), user.pk)
+        return contact
+
 
 class UserService:
     PAGE_LIMIT = 100
