@@ -1,5 +1,7 @@
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
@@ -58,6 +60,15 @@ class UserWriteSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         return User.objects.create_user(**validated_data)
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        was_broker = instance.role == User.Role.BROKER
+        user = super().update(instance, validated_data)
+        # Only brokers have clients: unassign them, or the old broker stays on their accounts.
+        if was_broker and user.role != User.Role.BROKER:
+            User.objects.filter(broker=user).update(broker=None, updated_at=timezone.now())
+        return user
 
 
 class LoginSerializer(TokenObtainPairSerializer):

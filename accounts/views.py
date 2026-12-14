@@ -65,7 +65,7 @@ class UserCreateView(ListCreateAPIView):
     """List users (GET) or create one (POST).
 
     GET query params (all optional): search (partial, case-insensitive match on
-    name, email or phone), role, broker (a broker's user id: that broker's clients),
+    name, email or phone), role (one, or comma-separated), broker (a broker's user id: that broker's clients),
     staff (true: every role except borrower, false: borrowers only),
     is_active (true/false), page, page_size.
     POST body: email, first_name, last_name, phone, role, is_active. No password: the user
@@ -86,9 +86,9 @@ class UserCreateView(ListCreateAPIView):
         elif staff == "false":
             qs = qs.filter(role=User.Role.BORROWER)
 
-        role = params.get("role")
-        if role:
-            qs = qs.filter(role=role)
+        roles = [r.strip() for r in params.get("role", "").split(",") if r.strip()]
+        if roles:
+            qs = qs.filter(role__in=roles)
 
         broker = params.get("broker")
         if broker:

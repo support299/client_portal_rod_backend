@@ -190,8 +190,8 @@ class LoanListView(ListAPIView):
     """List loans: admins see all, borrowers their own, other staff those assigned to them.
 
     Query params (all optional): status (a stage id from LoanStagesView), opportunity_status
-    (open/won/lost/abandoned; comma-separated for several, e.g. open,won), borrower, loan_officer,
-    search (loan name / borrower email), page, page_size.
+    (open/won/lost/abandoned; comma-separated for several, e.g. open,won), borrower, broker (a user
+    id: their clients' loans), loan_officer, search (loan name / borrower email), page, page_size.
     """
 
     pagination_class = LoanPagination
@@ -211,6 +211,8 @@ class LoanListView(ListAPIView):
             qs = qs.filter(opportunity__status__in=opp_statuses)
         if params.get("borrower"):
             qs = qs.filter(borrower=params["borrower"])
+        if params.get("broker"):
+            qs = qs.filter(borrower__broker=params["broker"])
         if params.get("loan_officer"):
             qs = qs.filter(officer_assignments__officer=params["loan_officer"], officer_assignments__is_deleted=False)
         search = params.get("search", "").strip()
