@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import access_views, document_views, draw_views, note_views, page_views, task_views, views
+from . import access_views, document_views, draw_views, exception_views, note_views, page_views, task_views, views
 
 app_name = "loan"
 
@@ -18,6 +18,8 @@ urlpatterns = [
     path("tasks/", task_views.TaskListView.as_view(), name="task_list"),
     path("tasks/manual/", task_views.StaffTaskCreateView.as_view(), name="staff_task_create"),
     path("tasks/manual/<int:pk>/", task_views.StaffTaskDetailView.as_view(), name="staff_task_detail"),
+    # Exceptions on every visible loan (the Exceptions tab)
+    path("exceptions/", exception_views.ExceptionListView.as_view(), name="exception_list"),
     path("<int:pk>/", views.LoanDetailView.as_view(), name="loan_detail"),
     path("<int:pk>/page/", page_views.LoanPageView.as_view(), name="loan_page"),
     # Documents
@@ -42,4 +44,8 @@ urlpatterns = [
     # Internal notes
     path("<int:loan_pk>/notes/", note_views.LoanNoteListView.as_view(), name="loan_note_list"),
     path("<int:loan_pk>/notes/<int:pk>/", note_views.LoanNoteDetailView.as_view(), name="loan_note_detail"),
+    # Exceptions (issues and special requests on a deal)
+    path("<int:loan_pk>/exceptions/", exception_views.LoanExceptionListView.as_view(), name="loan_exception_list"),
+    path("<int:loan_pk>/exceptions/<int:pk>/", exception_views.LoanExceptionDetailView.as_view(),
+         name="loan_exception_detail"),
 ]

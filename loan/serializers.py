@@ -10,7 +10,7 @@ from ghl.services import CustomFieldService
 from .draw_services import DrawService
 from .models import (
     DocumentRequest, DocumentType, DrawRequest, DrawRequestStatusChange, Loan, LoanAccessRequest, LoanDocument,
-    LoanNote, StaffTask,
+    LoanException, LoanNote, StaffTask,
 )
 from .services import DocumentService
 
@@ -41,6 +41,8 @@ class LoanSerializer(serializers.ModelSerializer):
     lost_reason_id = serializers.CharField(source="opportunity.lost_reason_id", read_only=True)
     expected_close_date = serializers.DateField(source="opportunity.expected_close_date", read_only=True)
     custom_fields = serializers.JSONField(source="opportunity.custom_fields", read_only=True)
+    # When the deal was created in GHL; the loan list is sorted by it, newest first.
+    opportunity_created_at = serializers.DateTimeField(source="opportunity.date_added", read_only=True)
     borrower = UserSerializer(read_only=True)
     loan_officers = LoanOfficerSerializer(many=True, read_only=True)  # GHL assignee first
     loan_officer = LoanOfficerSerializer(read_only=True)  # first officer, for single-officer clients
@@ -57,8 +59,8 @@ class LoanSerializer(serializers.ModelSerializer):
             "id", "loan_number", "opportunity", "contact", "borrower", "loan_officers", "loan_officer", "status",
             "status_label", "name", "loan_amount", "location_id", "pipeline_id", "pipeline_name",
             "pipeline_stage_id", "stage_name", "opportunity_status", "source", "assigned_to",
-            "lost_reason_id", "expected_close_date", "custom_fields", "holdback_amount", "created_by",
-            "created_at", "updated_at", "read_only",
+            "lost_reason_id", "expected_close_date", "custom_fields", "opportunity_created_at", "holdback_amount",
+            "created_by", "created_at", "updated_at", "read_only",
         ]
         read_only_fields = fields
 
@@ -95,14 +97,13 @@ class LoanDetailSerializer(LoanSerializer):
     original_close_date = serializers.DateField(source="opportunity.original_close_date", read_only=True)
     last_stage_change_at = serializers.DateTimeField(source="opportunity.last_stage_change_at", read_only=True)
     last_status_change_at = serializers.DateTimeField(source="opportunity.last_status_change_at", read_only=True)
-    opportunity_created_at = serializers.DateTimeField(source="opportunity.date_added", read_only=True)
     opportunity_updated_at = serializers.DateTimeField(source="opportunity.date_updated", read_only=True)
     synced_at = serializers.DateTimeField(source="opportunity.synced_at", read_only=True)
 
     class Meta(LoanSerializer.Meta):
         fields = LoanSerializer.Meta.fields + [
             "contact_details", "original_close_date", "last_stage_change_at", "last_status_change_at",
-            "opportunity_created_at", "opportunity_updated_at", "synced_at",
+            "opportunity_updated_at", "synced_at",
         ]
         read_only_fields = fields
 
@@ -561,6 +562,35 @@ class LoanNoteSerializer(serializers.ModelSerializer):
         if not value.strip():
             raise serializers.ValidationError("A note can't be empty.")
         return value
+
+    def get_can_edit(self, obj):
+        user = self.context["request"].user
+        return user.is_app_admin or obj.author_id == user.pk
+
+
+class LoanExceptionSerializer(serializers.ModelSerializer):
+    """An exception requested on a loan. The loan_* fields identify the deal on the Exceptions tab.
+    can_edit: the requesting user wrote it or is an admin."""
+
+    author = DocumentUserSerializer(read_only=True)
+    loan_name = serializers.SerializerMethodField()
+    loan_number = serializers.CharField(source="loan.loan_number", read_only=True, default=None)
+    can_edit = serializers.SerializerMethodField()
+
+    class Meta:
+        model = LoanException
+        fields = [
+            "id", "loan", "loan_name", "loan_number", "body", "author", "created_at", "updated_at", "can_edit",
+        ]
+        read_only_fields = ["id", "loan", "loan_name", "loan_number", "author", "created_at", "updated_at"]
+
+    def validate_body(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("An exception can't be empty.")
+        return value
+
+    def get_loan_name(self, obj):
+        return str(obj.loan)
 
     def get_can_edit(self, obj):
         user = self.context["request"].user

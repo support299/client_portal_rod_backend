@@ -1,6 +1,6 @@
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q, Subquery, Value
+from django.db.models import BooleanField, Exists, ExpressionWrapper, F, OuterRef, Q, Subquery, Value
 from django.http import Http404
 from rest_framework import status
 from rest_framework.exceptions import APIException, PermissionDenied
@@ -219,7 +219,8 @@ class LoanListView(ListAPIView):
                 Q(opportunity__name__icontains=search) | Q(borrower__email__icontains=search)
                 | Q(loan_number__icontains=search)
             )
-        return qs.order_by("-created_at", "-id")
+        # Newest GHL deal first (opportunity creation date); loans without one go last.
+        return qs.order_by(F("opportunity__date_added").desc(nulls_last=True), "-created_at", "-id")
 
 
 class LoanDetailView(RetrieveUpdateAPIView):

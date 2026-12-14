@@ -230,6 +230,30 @@ class LoanNote(models.Model):
         return f"Note {self.pk} ({self.loan})"
 
 
+class LoanException(models.Model):
+    """An exception requested on a deal: an issue or special request outside the usual terms.
+
+    Staff only, never shown to the borrower. Listed on the loan page and, across every loan the
+    user can see, on the Exceptions tab.
+    """
+
+    loan = models.ForeignKey(Loan, on_delete=models.CASCADE, related_name="exceptions")
+    body = models.TextField()
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="+",
+    )
+    is_deleted = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"Exception {self.pk} ({self.loan})"
+
+
 class StaffTask(models.Model):
     """A to-do a staff member creates for themselves or a teammate; optionally tied to a loan.
 
