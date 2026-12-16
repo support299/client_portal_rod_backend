@@ -235,5 +235,8 @@ POST_CLOSING_STAGE_ID = config('POST_CLOSING_STAGE_ID', default='5fad4848-120c-4
 # The survey app, where borrowers upload files for an opportunity; they're imported as loan documents.
 # GHL opportunity custom field holding the broker's email; when set, that email is the loan's broker.
 GHL_BROKER_EMAIL_FIELD_ID = config('GHL_BROKER_EMAIL_FIELD_ID', default='10rH6R23VjKrLAgcLA6J')
+# The same opportunity's fields for the broker's name and phone, used when creating their login.
+GHL_BROKER_NAME_FIELD_ID = config('GHL_BROKER_NAME_FIELD_ID', default='TL7l1miHsIzh6wute750')
+GHL_BROKER_PHONE_FIELD_ID = config('GHL_BROKER_PHONE_FIELD_ID', default='cDorXRwiYlwoPeZVSFxP')
 SURVEY_API_BASE_URL = config('SURVEY_API_BASE_URL', default='https://survey.flipfunding.com/api/external')
 EXTERNAL_API_SECRET_KEY = config('EXTERNAL_API_SECRET_KEY', default='')

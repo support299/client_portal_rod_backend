@@ -78,13 +78,18 @@ class LoanService:
         return user, True
 
     @staticmethod
-    def broker_email(opportunity):
-        """The broker's email from the opportunity's broker custom field, or "" when blank."""
+    def custom_field_text(opportunity, field_id):
+        """The text value of one of the opportunity's custom fields, or "" when missing or blank."""
         for field in opportunity.custom_fields or []:
-            if field.get("id") == settings.GHL_BROKER_EMAIL_FIELD_ID:
+            if field.get("id") == field_id:
                 value = field.get("fieldValue", field.get("fieldValueString"))
                 return value.strip() if isinstance(value, str) else ""
         return ""
+
+    @staticmethod
+    def broker_email(opportunity):
+        """The broker's email from the opportunity's broker custom field, or "" when blank."""
+        return LoanService.custom_field_text(opportunity, settings.GHL_BROKER_EMAIL_FIELD_ID)
 
     @staticmethod
     def link_broker(opportunity, borrower):
@@ -92,30 +97,48 @@ class LoanService:
         if needed. A borrower who already has a broker keeps it. Returns the broker or None."""
         email = LoanService.broker_email(opportunity)
         User = get_user_model()
-        # Nothing to link: no broker named, one already set, the loan is a broker's own (brokers
-        # don't have brokers), or the borrower is named as their own broker.
-        if (
-            not email
-            or borrower.broker_id
-            or borrower.role != User.Role.BORROWER
-            or email.lower() == borrower.email.lower()
-        ):
+        # No broker named, or the borrower is named as their own broker.
+        if not email or email.lower() == borrower.email.lower():
             LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_EMAIL_CONFLICT])
             return None
+
+        # Problems are reported even when this borrower can't be linked right now, or an admin
+        # would never see that the named person needs to be made a broker.
         broker = User.objects.filter(email__iexact=email).first()
-        if broker is None:
-            broker = User.objects.create_user(email=email, role=User.Role.BROKER)
-        elif broker.role != User.Role.BROKER:
-            message = f"{email} is named as broker, but that login is a {broker.get_role_display()}."
+        problems = []
+        if broker is not None and broker.role != User.Role.BROKER:
+            problems.append(f"{email} is named as broker, but that login is a {broker.get_role_display()}.")
+        if borrower.role != User.Role.BORROWER:
+            problems.append(
+                f"{email} can't be linked as broker because this loan's borrower, {borrower.email}, "
+                f"is a {borrower.get_role_display()}. Make {borrower.email} a borrower first."
+            )
+        if problems:
+            message = " ".join(problems)
             logger.warning("Opportunity %s: %s", opportunity.opportunity_id, message)
             LoanService.record_issue(
                 SyncIssue.Kind.BROKER_EMAIL_CONFLICT, opportunity, message,
                 loan=Loan.objects.filter(opportunity=opportunity).first(),
             )
             return None
+
+        LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_EMAIL_CONFLICT])
+        # A borrower who already has a broker keeps it.
+        if borrower.broker_id:
+            return None
+        if broker is None:
+            name = LoanService.custom_field_text(opportunity, settings.GHL_BROKER_NAME_FIELD_ID)
+            first_name, _, last_name = " ".join(name.split()).partition(" ")
+            phone = LoanService.custom_field_text(opportunity, settings.GHL_BROKER_PHONE_FIELD_ID)
+            broker = User.objects.create_user(
+                email=email,
+                first_name=first_name[:150],
+                last_name=last_name[:150],
+                phone=phone[:20],
+                role=User.Role.BROKER,
+            )
         borrower.broker = broker
         borrower.save(update_fields=["broker", "updated_at"])
-        LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_EMAIL_CONFLICT])
         return broker
 
     @staticmethod

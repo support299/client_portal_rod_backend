@@ -117,6 +117,46 @@ class MakeBrokerTests(TestCase):
         )
         self.assertEqual(response.status_code, 403)
 
+    def test_new_broker_gets_name_and_phone_from_the_opportunity(self):
+        contact = GHLContact.objects.create(ghl_id="contact-amy", location_id="loc", email="amy@example.com")
+        opportunity = GHLOpportunity.objects.create(
+            opportunity_id="amy-1", location_id="loc", contact=contact, name="amy-1",
+            pipeline_id=settings.LOAN_PIPELINE_ID,
+            custom_fields=[
+                {"id": settings.GHL_BROKER_EMAIL_FIELD_ID, "fieldValue": "newbroker@example.com"},
+                {"id": settings.GHL_BROKER_NAME_FIELD_ID, "fieldValue": "Test abhijith"},
+                {"id": settings.GHL_BROKER_PHONE_FIELD_ID, "fieldValue": "+18018349"},
+            ],
+        )
+        with mock.patch("loan.services.DocumentService.request_defaults"):
+            loan = LoanService.ensure_loan(opportunity)
+        broker = User.objects.get(email="newbroker@example.com")
+        self.assertEqual(broker.role, User.Role.BROKER)
+        self.assertEqual((broker.first_name, broker.last_name, broker.phone), ("Test", "abhijith", "+18018349"))
+        self.assertEqual(loan.borrower.broker_id, broker.pk)
+
+    def test_named_borrower_is_listed_even_when_the_loans_borrower_is_a_broker(self):
+        client_user = User.objects.create_user(email="acrobatic@example.com", role=User.Role.BROKER)
+        loan = self.make_loan("acrobatic-1", "acrobatic@example.com", broker_email="john@example.com")
+        issues = self.client_for(self.admin).get("/api/loans/sync-issues/").json()
+        issue = next(i for i in issues if i["opportunity_id"] == "acrobatic-1")
+        self.assertEqual(issue["promotable_user"]["id"], self.john.pk)
+        self.assertIn("Make acrobatic@example.com a borrower first", issue["message"])
+
+        # Promoting John alone isn't enough: the issue stays until the loan's borrower is a borrower.
+        self.promote()
+        client_user.refresh_from_db()
+        self.assertIsNone(client_user.broker_id)
+        self.assertTrue(SyncIssue.objects.filter(opportunity_id="acrobatic-1", resolved_at__isnull=True).exists())
+
+        client_user.role = User.Role.BORROWER
+        client_user.save()
+        LoanService.link_brokers()
+        client_user.refresh_from_db()
+        self.assertEqual(client_user.broker_id, self.john.pk)
+        self.assertEqual(loan.borrower_id, client_user.pk)
+        self.assertFalse(SyncIssue.objects.filter(opportunity_id="acrobatic-1", resolved_at__isnull=True).exists())
+
     def test_a_broker_with_own_loans_cannot_be_made_staff(self):
         self.promote()
         response = self.client_for(self.admin).patch(
