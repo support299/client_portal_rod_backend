@@ -17,28 +17,54 @@ from ghl.services import GHLAPIError, GHLService, MediaService
 from notifications.models import Notification
 from notifications.services import NotificationService, loan_officer_ids
 
-from .models import DocumentRequest, DocumentType, Loan, LoanDocument, LoanNumberCounter, LoanOfficer
+from .models import DocumentRequest, DocumentType, Loan, LoanDocument, LoanNumberCounter, LoanOfficer, SyncIssue
 
 logger = logging.getLogger(__name__)
 
 
 class LoanConversionError(Exception):
-    pass
+    def __init__(self, message, kind=""):
+        super().__init__(message)
+        self.kind = kind  # a SyncIssue.Kind, when the failure is worth tracking
 
 
 class LoanService:
+    CONVERSION_KINDS = [SyncIssue.Kind.NO_CONTACT, SyncIssue.Kind.NO_CONTACT_EMAIL,
+                        SyncIssue.Kind.CONTACT_EMAIL_CONFLICT]
+
+    @staticmethod
+    def record_issue(kind, opportunity, message, loan=None):
+        """Open a SyncIssue for the opportunity, or refresh the one already open."""
+        SyncIssue.objects.update_or_create(
+            opportunity_id=opportunity.opportunity_id, kind=kind, resolved_at__isnull=True,
+            defaults={"message": message, "loan": loan},
+        )
+
+    @staticmethod
+    def resolve_issues(opportunity, kinds):
+        SyncIssue.objects.filter(
+            opportunity_id=opportunity.opportunity_id, kind__in=kinds, resolved_at__isnull=True,
+        ).update(resolved_at=timezone.now())
+
     @staticmethod
     def get_or_create_borrower(contact):
         """Return (user, created) for the contact's borrower login, matched by email."""
         User = get_user_model()
         email = (contact.email or "").strip()
         if not email:
-            raise LoanConversionError("The opportunity's contact has no email, so no borrower login can be created.")
+            raise LoanConversionError(
+                "The opportunity's contact has no email, so no borrower login can be created.",
+                SyncIssue.Kind.NO_CONTACT_EMAIL,
+            )
 
         user = User.objects.filter(email__iexact=email).first()
         if user:
-            if user.role != User.Role.BORROWER:
-                raise LoanConversionError(f"{email} already belongs to a {user.get_role_display()} login.")
+            # A broker can have loans of their own; staff logins can't.
+            if not user.is_portal_user:
+                raise LoanConversionError(
+                    f"{email} already belongs to a {user.get_role_display()} login.",
+                    SyncIssue.Kind.CONTACT_EMAIL_CONFLICT,
+                )
             return user, False
 
         # No password: the borrower can't log in until one is set (e.g. via an invite/reset flow).
@@ -50,6 +76,47 @@ class LoanService:
             role=User.Role.BORROWER,
         )
         return user, True
+
+    @staticmethod
+    def broker_email(opportunity):
+        """The broker's email from the opportunity's broker custom field, or "" when blank."""
+        for field in opportunity.custom_fields or []:
+            if field.get("id") == settings.GHL_BROKER_EMAIL_FIELD_ID:
+                value = field.get("fieldValue", field.get("fieldValueString"))
+                return value.strip() if isinstance(value, str) else ""
+        return ""
+
+    @staticmethod
+    def link_broker(opportunity, borrower):
+        """Make the opportunity's broker (by email) the borrower's broker, creating the broker login
+        if needed. A borrower who already has a broker keeps it. Returns the broker or None."""
+        email = LoanService.broker_email(opportunity)
+        User = get_user_model()
+        # Nothing to link: no broker named, one already set, the loan is a broker's own (brokers
+        # don't have brokers), or the borrower is named as their own broker.
+        if (
+            not email
+            or borrower.broker_id
+            or borrower.role != User.Role.BORROWER
+            or email.lower() == borrower.email.lower()
+        ):
+            LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_EMAIL_CONFLICT])
+            return None
+        broker = User.objects.filter(email__iexact=email).first()
+        if broker is None:
+            broker = User.objects.create_user(email=email, role=User.Role.BROKER)
+        elif broker.role != User.Role.BROKER:
+            message = f"{email} is named as broker, but that login is a {broker.get_role_display()}."
+            logger.warning("Opportunity %s: %s", opportunity.opportunity_id, message)
+            LoanService.record_issue(
+                SyncIssue.Kind.BROKER_EMAIL_CONFLICT, opportunity, message,
+                loan=Loan.objects.filter(opportunity=opportunity).first(),
+            )
+            return None
+        borrower.broker = broker
+        borrower.save(update_fields=["broker", "updated_at"])
+        LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_EMAIL_CONFLICT])
+        return broker
 
     @staticmethod
     def next_loan_number(year=None):
@@ -100,6 +167,22 @@ class LoanService:
         )
 
     @staticmethod
+    def link_brokers():
+        """link_broker for every loan whose borrower has no broker yet (after a sync).
+
+        Returns the number of borrowers linked.
+        """
+        loans = Loan.objects.filter(is_deleted=False, borrower__broker__isnull=True).select_related(
+            "opportunity", "borrower")
+        linked = 0
+        for loan in loans:
+            # An earlier loan of the same borrower may have just linked them.
+            loan.borrower.refresh_from_db(fields=["broker"])
+            if LoanService.link_broker(loan.opportunity, loan.borrower):
+                linked += 1
+        return linked
+
+    @staticmethod
     def add_ghl_assignees():
         """add_ghl_assignee for every loan (after a sync, or once a GHL user gets linked to a login).
 
@@ -133,9 +216,10 @@ class LoanService:
         if opportunity.pipeline_id != settings.LOAN_PIPELINE_ID:
             raise LoanConversionError("Only opportunities in the loan pipeline can be converted to loans.")
         if opportunity.contact is None:
-            raise LoanConversionError("The opportunity has no contact.")
+            raise LoanConversionError("The opportunity has no contact.", SyncIssue.Kind.NO_CONTACT)
 
         borrower, borrower_created = LoanService.get_or_create_borrower(opportunity.contact)
+        LoanService.link_broker(opportunity, borrower)
         loan = Loan.objects.create(
             opportunity=opportunity,
             borrower=borrower,
@@ -164,12 +248,20 @@ class LoanService:
         existing = Loan.objects.filter(opportunity=opportunity).first()
         if existing:
             LoanService.add_ghl_assignee(existing)
+            LoanService.link_broker(opportunity, existing.borrower)
+            LoanService.resolve_issues(opportunity, LoanService.CONVERSION_KINDS)
             return None
         try:
             loan, _ = LoanService.create_from_opportunity(opportunity)
         except IntegrityError:
             # Created concurrently (e.g. two webhooks for the same opportunity).
             return None
+        except LoanConversionError as exc:
+            # Recorded here, outside create_from_opportunity's transaction, which has rolled back.
+            if exc.kind:
+                LoanService.record_issue(exc.kind, opportunity, str(exc))
+            raise
+        LoanService.resolve_issues(opportunity, LoanService.CONVERSION_KINDS)
         return loan
 
     @staticmethod

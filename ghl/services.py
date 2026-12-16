@@ -707,7 +707,7 @@ class AccountLinkService:
         """Link every unlinked GHLContact to the borrower login with the same email. Returns the count linked."""
         User = get_user_model()
         borrower = User.objects.filter(
-            role=User.Role.BORROWER, email__iexact=OuterRef("email"),
+            role__in=(User.Role.BORROWER, User.Role.BROKER), email__iexact=OuterRef("email"),
         ).values("pk")[:1]
         return (
             GHLContact.objects.filter(account__isnull=True).exclude(email="")
@@ -721,9 +721,10 @@ class AccountLinkService:
         User = get_user_model()
         GHLUser.objects.filter(account=user).update(account=None)
         GHLContact.objects.filter(account=user).update(account=None)
-        if user.role == User.Role.BORROWER:
+        # Brokers keep their contact too: they can have loans of their own.
+        if user.role in (User.Role.BORROWER, User.Role.BROKER):
             GHLContact.objects.filter(account__isnull=True, email__iexact=user.email).update(account=user)
-        else:
+        if user.role != User.Role.BORROWER:
             ghl_user = (
                 GHLUser.objects.filter(account__isnull=True, deleted=False, email__iexact=user.email)
                 .order_by("-date_updated").first()

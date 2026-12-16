@@ -254,6 +254,41 @@ class LoanException(models.Model):
         return f"Exception {self.pk} ({self.loan})"
 
 
+class SyncIssue(models.Model):
+    """A problem found while syncing a GHL opportunity into a loan, kept until it's fixed.
+
+    Recorded by LoanService (one open row per opportunity and kind) and resolved automatically
+    once a later sync no longer hits it. System-generated, so unlike LoanException it needs no
+    loan or author.
+    """
+
+    class Kind(models.TextChoices):
+        NO_CONTACT = "no_contact", "Opportunity has no contact"
+        NO_CONTACT_EMAIL = "no_contact_email", "Contact has no email"
+        CONTACT_EMAIL_CONFLICT = "contact_email_conflict", "Contact email belongs to a non-borrower login"
+        BROKER_EMAIL_CONFLICT = "broker_email_conflict", "Broker email belongs to a non-broker login"
+
+    kind = models.CharField(max_length=40, choices=Kind.choices)
+    opportunity_id = models.CharField(max_length=64, db_index=True)
+    loan = models.ForeignKey(Loan, on_delete=models.SET_NULL, null=True, blank=True, related_name="sync_issues")
+    message = models.TextField()
+    resolved_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["opportunity_id", "kind"], condition=models.Q(resolved_at__isnull=True),
+                name="unique_open_sync_issue",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} ({self.opportunity_id})"
+
+
 class StaffTask(models.Model):
     """A to-do a staff member creates for themselves or a teammate; optionally tied to a loan.
 

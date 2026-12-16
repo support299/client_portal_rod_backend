@@ -117,6 +117,33 @@ class UserUpdateView(UpdateAPIView):
     permission_classes = [IsAppAdmin]
 
 
+class UserMakeBrokerView(APIView):
+    """POST turns a borrower into a broker. They keep their login and their own loans, lose their
+    own broker if they had one, and are linked to the borrowers whose opportunities already name
+    them as broker.
+
+    This is the only way a borrower's role changes; UserUpdateView refuses it.
+    """
+
+    permission_classes = [IsAppAdmin]
+
+    def post(self, request, pk):
+        from loan.services import LoanService
+
+        with transaction.atomic():
+            user = get_object_or_404(User.objects.select_for_update(), pk=pk)
+            if user.role != User.Role.BORROWER:
+                return Response(
+                    {"detail": "Only a borrower can be made a broker."}, status=status.HTTP_400_BAD_REQUEST
+                )
+            user.role = User.Role.BROKER
+            user.broker = None
+            user.save(update_fields=["role", "broker", "updated_at"])
+            clients_linked = LoanService.link_brokers()
+        logger.info("User %s made a broker by user %s", user.pk, request.user.pk)
+        return Response({**UserWriteSerializer(user).data, "clients_linked": clients_linked})
+
+
 class UserPasswordLinkView(APIView):
     """Email a user a set/reset password link (POST). Body: purpose (optional: set/reset).
 

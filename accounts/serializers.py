@@ -53,6 +53,15 @@ class UserWriteSerializer(serializers.ModelSerializer):
         ):
             raise serializers.ValidationError({"role": "A borrower's role can't be changed."})
         role = attrs.get("role", self.instance.role if self.instance else User.Role.BORROWER)
+        if (
+            self.instance is not None
+            and self.instance.role == User.Role.BROKER
+            and role not in (User.Role.BROKER, User.Role.BORROWER)
+            and self.instance.loans.filter(is_deleted=False).exists()
+        ):
+            raise serializers.ValidationError(
+                {"role": "This broker has loans of their own, so they can't be given a staff role."}
+            )
         broker = attrs.get("broker", self.instance.broker if self.instance else None)
         if broker is not None and role != User.Role.BORROWER:
             raise serializers.ValidationError({"broker": "Only borrowers can be assigned a broker."})

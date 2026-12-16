@@ -45,7 +45,8 @@ def visible_chats(user):
         return qs.filter(kind=Chat.Kind.LOAN, loan__borrower=user)
     member = ChatMember.objects.filter(chat=OuterRef("pk"), user=user, is_deleted=False)
     if user.role == user.Role.BROKER:
-        return qs.filter(Q(kind=Chat.Kind.LOAN, loan__borrower__broker=user) | Exists(member))
+        own_or_clients = Q(loan__borrower__broker=user) | Q(loan__borrower=user)
+        return qs.filter((Q(kind=Chat.Kind.LOAN) & own_or_clients) | Exists(member))
     loan_access = Exists(LoanOfficer.objects.filter(loan=OuterRef("loan"), officer=user, is_deleted=False))
     loan_access |= Exists(LoanAccessRequest.grants_for(user).filter(loan=OuterRef("loan")))
     if user.role == user.Role.DRAW_SPECIALIST:
@@ -151,7 +152,7 @@ class ChatService:
         if user.role == user.Role.BORROWER:
             loans = loans.filter(borrower=user)
         elif user.role == user.Role.BROKER:
-            loans = loans.filter(borrower__broker=user)
+            loans = loans.filter(Q(borrower__broker=user) | Q(borrower=user))
         elif not user.is_app_admin:
             loans = loans.filter(
                 Exists(LoanOfficer.objects.filter(loan=OuterRef("pk"), officer=user, is_deleted=False))

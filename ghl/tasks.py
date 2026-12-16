@@ -61,6 +61,8 @@ def sync_ghl_location(self, location_id):
     loans, skipped = LoanService.ensure_pipeline_loans()
     # Picks up GHL reassignments, and GHL users who only now got linked to a login.
     LoanService.add_ghl_assignees()
+    # Borrowers of existing loans get the broker named on their opportunity.
+    LoanService.link_brokers()
     # One task per loan, so a slow or failing survey app doesn't hold up or undo the sync.
     import_all_survey_documents.delay(location_id)
     # Find (or create) the documents folder now, so the first upload doesn't have to. A failure

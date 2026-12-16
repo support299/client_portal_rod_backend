@@ -12,6 +12,7 @@ urlpatterns = [
     path("me/", views.MeView.as_view(), name="me"),
     path("users/", views.UserCreateView.as_view(), name="user_create"),
     path("users/<int:pk>/", views.UserUpdateView.as_view(), name="user_update"),
+    path("users/<int:pk>/make-broker/", views.UserMakeBrokerView.as_view(), name="user_make_broker"),
     path("users/<int:pk>/password-link/", views.UserPasswordLinkView.as_view(), name="user_password_link"),
     path("password/forgot/", views.ForgotPasswordView.as_view(), name="password_forgot"),
     path("password/check/", views.PasswordLinkCheckView.as_view(), name="password_check"),

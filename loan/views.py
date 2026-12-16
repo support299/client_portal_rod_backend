@@ -47,7 +47,8 @@ def visible_loans(user):
     if user.role == user.Role.BORROWER:
         return qs.filter(borrower=user)
     if user.role == user.Role.BROKER:
-        return qs.filter(borrower__broker=user)
+        # Their clients' loans, and their own if they were a borrower before becoming a broker.
+        return qs.filter(Q(borrower__broker=user) | Q(borrower=user))
     grants = LoanAccessRequest.grants_for(user).filter(loan=OuterRef("pk"))
     can_write = Exists(LoanOfficer.objects.filter(loan=OuterRef("pk"), officer=user, is_deleted=False))
     if user.role == user.Role.DRAW_SPECIALIST:
@@ -212,7 +213,7 @@ class LoanListView(ListAPIView):
         if params.get("borrower"):
             qs = qs.filter(borrower=params["borrower"])
         if params.get("broker"):
-            qs = qs.filter(borrower__broker=params["broker"])
+            qs = qs.filter(Q(borrower__broker=params["broker"]) | Q(borrower=params["broker"]))
         if params.get("loan_officer"):
             qs = qs.filter(officer_assignments__officer=params["loan_officer"], officer_assignments__is_deleted=False)
         search = params.get("search", "").strip()

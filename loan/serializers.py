@@ -10,9 +10,9 @@ from ghl.services import CustomFieldService
 from .draw_services import DrawService
 from .models import (
     DocumentRequest, DocumentType, DrawRequest, DrawRequestStatusChange, Loan, LoanAccessRequest, LoanDocument,
-    LoanException, LoanNote, StaffTask,
+    LoanException, LoanNote, StaffTask, SyncIssue,
 )
-from .services import DocumentService
+from .services import DocumentService, LoanService
 
 
 class LoanOfficerSerializer(UserSerializer):
@@ -595,6 +595,46 @@ class LoanExceptionSerializer(serializers.ModelSerializer):
     def get_can_edit(self, obj):
         user = self.context["request"].user
         return user.is_app_admin or obj.author_id == user.pk
+
+
+class SyncIssueSerializer(serializers.ModelSerializer):
+    """A sync problem for the Sync issues tab. opportunity_name is the GHL opportunity's name, when synced."""
+
+    kind_label = serializers.CharField(source="get_kind_display", read_only=True)
+    opportunity_name = serializers.SerializerMethodField()
+    loan_number = serializers.CharField(source="loan.loan_number", read_only=True, default=None)
+    # For an open broker email conflict with a borrower login: who "Make broker" would promote.
+    promotable_user = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SyncIssue
+        fields = [
+            "id", "kind", "kind_label", "opportunity_id", "opportunity_name", "loan", "loan_number",
+            "message", "resolved_at", "created_at", "updated_at", "promotable_user",
+        ]
+        read_only_fields = fields
+
+    def get_opportunity_name(self, obj):
+        opportunity = self.context.get("opportunities", {}).get(obj.opportunity_id)
+        return opportunity.name if opportunity else ""
+
+    def get_promotable_user(self, obj):
+        opportunity = self.context.get("opportunities", {}).get(obj.opportunity_id)
+        if opportunity is None or obj.resolved_at or obj.kind != SyncIssue.Kind.BROKER_EMAIL_CONFLICT:
+            return None
+        email = LoanService.broker_email(opportunity)
+        if not email:
+            return None
+        user = User.objects.filter(
+            email__iexact=email, role=User.Role.BORROWER,
+        ).select_related("broker").first()
+        if user is None:
+            return None
+        return {
+            "id": user.pk,
+            "name": user.get_full_name().strip() or user.email,
+            "broker_name": (user.broker.get_full_name().strip() or user.broker.email) if user.broker else None,
+        }
 
 
 class StaffTaskSerializer(serializers.ModelSerializer):
