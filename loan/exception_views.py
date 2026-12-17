@@ -1,17 +1,43 @@
 from django.db.models import Q
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.generics import ListAPIView, ListCreateAPIView, RetrieveUpdateDestroyAPIView
+from rest_framework.generics import (
+    DestroyAPIView, ListAPIView, ListCreateAPIView, RetrieveUpdateDestroyAPIView,
+)
+from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 from accounts.views import IsStaffMember
 
 from .document_views import LoanScopedMixin
-from .models import LoanException
-from .serializers import LoanExceptionSerializer
+from .models import ExceptionRecipient, LoanException
+from .serializers import ExceptionRecipientSerializer, LoanExceptionSerializer
 from .views import CanWriteLoan, visible_loans
 
 
 def live_exceptions():
     return LoanException.objects.filter(is_deleted=False).select_related("author", "loan__opportunity")
+
+
+class AdminWrites(BasePermission):
+    message = "Only an admin can change this."
+
+    def has_permission(self, request, view):
+        return request.method in SAFE_METHODS or request.user.is_app_admin
+
+
+class ExceptionRecipientListView(ListCreateAPIView):
+    """GET the saved email addresses (staff); POST adds one (admins). POST body: email, name (optional)."""
+
+    permission_classes = [IsStaffMember, AdminWrites]
+    serializer_class = ExceptionRecipientSerializer
+    queryset = ExceptionRecipient.objects.all()
+    pagination_class = None
+
+
+class ExceptionRecipientDetailView(DestroyAPIView):
+    """DELETE a saved address (admins)."""
+
+    permission_classes = [IsStaffMember, AdminWrites]
+    queryset = ExceptionRecipient.objects.all()
 
 
 class ExceptionListView(ListAPIView):
@@ -55,7 +81,7 @@ class LoanExceptionListView(LoanExceptionMixin, ListCreateAPIView):
 
 
 class LoanExceptionDetailView(LoanExceptionMixin, RetrieveUpdateDestroyAPIView):
-    """GET one exception; PATCH/PUT its body; DELETE removes it (soft delete).
+    """GET one exception; PATCH/PUT its body or status; DELETE removes it (soft delete).
 
     Only the exception's author or an admin may change or delete it.
     """

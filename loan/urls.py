@@ -23,6 +23,10 @@ urlpatterns = [
     path("tasks/manual/<int:pk>/", task_views.StaffTaskDetailView.as_view(), name="staff_task_detail"),
     # Exceptions on every visible loan (the Exceptions tab)
     path("exceptions/", exception_views.ExceptionListView.as_view(), name="exception_list"),
+    path("exceptions/recipients/", exception_views.ExceptionRecipientListView.as_view(),
+         name="exception_recipient_list"),
+    path("exceptions/recipients/<int:pk>/", exception_views.ExceptionRecipientDetailView.as_view(),
+         name="exception_recipient_detail"),
     # Sync problems (the Sync issues tab), admins only
     path("sync-issues/", sync_issue_views.SyncIssueListView.as_view(), name="sync_issue_list"),
     path("sync-issues/<int:pk>/resolve/", sync_issue_views.SyncIssueResolveView.as_view(),

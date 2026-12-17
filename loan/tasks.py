@@ -2,10 +2,17 @@ import logging
 
 from celery import shared_task
 
+from . import exception_emails
 from .models import Loan
 from .services import SurveyAPIError, SurveyService
 
 logger = logging.getLogger(__name__)
+
+
+@shared_task
+def send_pending_exception_emails():
+    """Run by beat every 10 minutes; emails new exceptions and due reminders."""
+    return exception_emails.send_due()
 
 
 @shared_task

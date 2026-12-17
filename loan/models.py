@@ -230,19 +230,41 @@ class LoanNote(models.Model):
         return f"Note {self.pk} ({self.loan})"
 
 
+class ExceptionRecipient(models.Model):
+    """A saved email address that is emailed about loan exceptions. Managed on the Exceptions page."""
+
+    name = models.CharField(max_length=120, blank=True)
+    email = models.EmailField(unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["email"]
+
+    def __str__(self):
+        return self.email
+
+
 class LoanException(models.Model):
     """An exception requested on a deal: an issue or special request outside the usual terms.
 
     Staff only, never shown to the borrower. Listed on the loan page and, across every loan the
-    user can see, on the Exceptions tab.
+    user can see, on the Exceptions tab. Every ExceptionRecipient is emailed about it once it's
+    created, and reminded every 7 days while it's pending (see loan.exception_emails).
     """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        RESOLVED = "resolved", "Resolved"
 
     loan = models.ForeignKey(Loan, on_delete=models.CASCADE, related_name="exceptions")
     body = models.TextField()
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
         related_name="+",
     )
+    # When it was last emailed (first mail or a reminder); empty until the first mail goes out
+    notified_at = models.DateTimeField(null=True, blank=True, db_index=True)
     is_deleted = models.BooleanField(default=False, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

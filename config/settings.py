@@ -11,6 +11,8 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 from datetime import timedelta
+
+from celery.schedules import crontab
 from pathlib import Path
 from decouple import Csv, config
 
@@ -223,7 +225,14 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'ghl.tasks.refresh_all_ghl_tokens',
         'schedule': 10 * 60 * 60,  # every 10 hours
     },
+    'send-pending-exception-emails': {
+        'task': 'loan.tasks.send_pending_exception_emails',
+        'schedule': crontab(minute='*/10'),  # new exceptions and weekly reminders, see loan.exception_emails
+    },
 }
+
+# Loan exception emails: sent by a GHL inbound webhook workflow. Empty = nothing is sent.
+EXCEPTION_EMAIL_WEBHOOK_URL = config('EXCEPTION_EMAIL_WEBHOOK_URL', default='')
 
 # The one GHL pipeline this app handles ("02 Processing Pipeline"). A loan's status is its
 # opportunity's stage in this pipeline.

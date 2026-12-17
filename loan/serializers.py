@@ -9,8 +9,8 @@ from ghl.services import CustomFieldService
 
 from .draw_services import DrawService
 from .models import (
-    DocumentRequest, DocumentType, DrawRequest, DrawRequestStatusChange, Loan, LoanAccessRequest, LoanDocument,
-    LoanException, LoanNote, StaffTask, SyncIssue,
+    DocumentRequest, DocumentType, DrawRequest, DrawRequestStatusChange, ExceptionRecipient, Loan,
+    LoanAccessRequest, LoanDocument, LoanException, LoanNote, StaffTask, SyncIssue,
 )
 from .services import DocumentService, LoanService
 
@@ -568,6 +568,20 @@ class LoanNoteSerializer(serializers.ModelSerializer):
         return user.is_app_admin or obj.author_id == user.pk
 
 
+class ExceptionRecipientSerializer(serializers.ModelSerializer):
+    """A saved email address that is emailed about loan exceptions."""
+
+    class Meta:
+        model = ExceptionRecipient
+        fields = ["id", "name", "email"]
+
+    def to_internal_value(self, data):
+        # Lowercased before the unique check, so Rod@x.com and rod@x.com are one address
+        if isinstance(data.get("email"), str):
+            data = {**data, "email": data["email"].strip().lower()}
+        return super().to_internal_value(data)
+
+
 class LoanExceptionSerializer(serializers.ModelSerializer):
     """An exception requested on a loan. The loan_* fields identify the deal on the Exceptions tab.
     can_edit: the requesting user wrote it or is an admin."""
@@ -580,7 +594,8 @@ class LoanExceptionSerializer(serializers.ModelSerializer):
     class Meta:
         model = LoanException
         fields = [
-            "id", "loan", "loan_name", "loan_number", "body", "author", "created_at", "updated_at", "can_edit",
+            "id", "loan", "loan_name", "loan_number", "body", "status",
+            "author", "created_at", "updated_at", "can_edit",
         ]
         read_only_fields = ["id", "loan", "loan_name", "loan_number", "author", "created_at", "updated_at"]
 
