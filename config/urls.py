@@ -26,4 +26,5 @@ urlpatterns = [
     path('api/chats/', include('chats.urls')),
     path('api/notifications/', include('notifications.urls')),
     path('api/reports/', include('report.urls')),
+    path('api/resources/', include('resource_center.urls')),
 ]

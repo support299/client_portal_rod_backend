@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     'chats',
     'notifications',
     'report',
+    'resource_center',
 ]
 
 AUTH_USER_MODEL = 'accounts.User'
