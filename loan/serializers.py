@@ -620,12 +620,14 @@ class SyncIssueSerializer(serializers.ModelSerializer):
     loan_number = serializers.CharField(source="loan.loan_number", read_only=True, default=None)
     # For an open broker email conflict with a borrower login: who "Make broker" would promote.
     promotable_user = serializers.SerializerMethodField()
+    # For an open broker mismatch: the broker "Switch broker" would replace, and the one from GHL.
+    broker_switch = serializers.SerializerMethodField()
 
     class Meta:
         model = SyncIssue
         fields = [
             "id", "kind", "kind_label", "opportunity_id", "opportunity_name", "loan", "loan_number",
-            "message", "resolved_at", "created_at", "updated_at", "promotable_user",
+            "message", "resolved_at", "created_at", "updated_at", "promotable_user", "broker_switch",
         ]
         read_only_fields = fields
 
@@ -649,6 +651,21 @@ class SyncIssueSerializer(serializers.ModelSerializer):
             "id": user.pk,
             "name": user.get_full_name().strip() or user.email,
             "broker_name": (user.broker.get_full_name().strip() or user.broker.email) if user.broker else None,
+        }
+
+    def get_broker_switch(self, obj):
+        opportunity = self.context.get("opportunities", {}).get(obj.opportunity_id)
+        if opportunity is None or obj.resolved_at or obj.kind != SyncIssue.Kind.BROKER_MISMATCH or obj.loan is None:
+            return None
+        email = LoanService.broker_email(opportunity)
+        borrower = obj.loan.borrower
+        current = borrower.broker
+        if not email or current is None:
+            return None
+        return {
+            "borrower": borrower.get_full_name().strip() or borrower.email,
+            "current_broker": current.get_full_name().strip() or current.email,
+            "new_broker_email": email,
         }
 
 

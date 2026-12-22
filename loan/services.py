@@ -91,15 +91,21 @@ class LoanService:
         """The broker's email from the opportunity's broker custom field, or "" when blank."""
         return LoanService.custom_field_text(opportunity, settings.GHL_BROKER_EMAIL_FIELD_ID)
 
+    BROKER_KINDS = [SyncIssue.Kind.BROKER_EMAIL_CONFLICT, SyncIssue.Kind.BROKER_MISMATCH]
+
     @staticmethod
     def link_broker(opportunity, borrower):
         """Make the opportunity's broker (by email) the borrower's broker, creating the broker login
-        if needed. A borrower who already has a broker keeps it. Returns the broker or None."""
+        if needed. Returns the broker or None.
+
+        A borrower who already has a different broker keeps it, and a BROKER_MISMATCH issue is
+        opened so an admin can decide (see SyncIssueSwitchBrokerView).
+        """
         email = LoanService.broker_email(opportunity)
         User = get_user_model()
         # No broker named, or the borrower is named as their own broker.
         if not email or email.lower() == borrower.email.lower():
-            LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_EMAIL_CONFLICT])
+            LoanService.resolve_issues(opportunity, LoanService.BROKER_KINDS)
             return None
 
         # Problems are reported even when this borrower can't be linked right now, or an admin
@@ -120,12 +126,28 @@ class LoanService:
                 SyncIssue.Kind.BROKER_EMAIL_CONFLICT, opportunity, message,
                 loan=Loan.objects.filter(opportunity=opportunity).first(),
             )
+            # The conflict has to be fixed first; a mismatch on top of it would only repeat it.
+            LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_MISMATCH])
             return None
 
         LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_EMAIL_CONFLICT])
-        # A borrower who already has a broker keeps it.
+        # A borrower who already has a broker keeps it; a different one named in GHL is flagged.
         if borrower.broker_id:
+            current = borrower.broker
+            if current.email.lower() == email.lower():
+                LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_MISMATCH])
+            else:
+                message = (
+                    f"GHL names {email} as broker, but this loan's borrower, {borrower.email}, "
+                    f"is linked to {current.email}."
+                )
+                logger.info("Opportunity %s: %s", opportunity.opportunity_id, message)
+                LoanService.record_issue(
+                    SyncIssue.Kind.BROKER_MISMATCH, opportunity, message,
+                    loan=Loan.objects.filter(opportunity=opportunity).first(),
+                )
             return None
+        LoanService.resolve_issues(opportunity, [SyncIssue.Kind.BROKER_MISMATCH])
         if broker is None:
             name = LoanService.custom_field_text(opportunity, settings.GHL_BROKER_NAME_FIELD_ID)
             first_name, _, last_name = " ".join(name.split()).partition(" ")
@@ -191,12 +213,12 @@ class LoanService:
 
     @staticmethod
     def link_brokers():
-        """link_broker for every loan whose borrower has no broker yet (after a sync).
+        """link_broker for every loan (after a sync): borrowers without a broker get the one named
+        in GHL, and those linked to a different broker get a BROKER_MISMATCH issue.
 
         Returns the number of borrowers linked.
         """
-        loans = Loan.objects.filter(is_deleted=False, borrower__broker__isnull=True).select_related(
-            "opportunity", "borrower")
+        loans = Loan.objects.filter(is_deleted=False).select_related("opportunity", "borrower")
         linked = 0
         for loan in loans:
             # An earlier loan of the same borrower may have just linked them.

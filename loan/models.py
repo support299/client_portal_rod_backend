@@ -289,6 +289,7 @@ class SyncIssue(models.Model):
         NO_CONTACT_EMAIL = "no_contact_email", "Contact has no email"
         CONTACT_EMAIL_CONFLICT = "contact_email_conflict", "Contact email belongs to a non-borrower login"
         BROKER_EMAIL_CONFLICT = "broker_email_conflict", "Broker email belongs to a non-broker login"
+        BROKER_MISMATCH = "broker_mismatch", "Broker in GHL differs from the linked broker"
 
     kind = models.CharField(max_length=40, choices=Kind.choices)
     opportunity_id = models.CharField(max_length=64, db_index=True)
