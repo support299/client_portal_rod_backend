@@ -3,7 +3,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from accounts.models import User
-from accounts.serializers import UserSerializer
+from accounts.serializers import UserSerializer, password_status
 from ghl.models import GHLContact
 from ghl.services import CustomFieldService
 
@@ -25,6 +25,24 @@ class LoanOfficerSerializer(UserSerializer):
         fields = UserSerializer.Meta.fields + ["is_ghl_assignee", "ghl_user_id"]
 
 
+class StaffBorrowerSerializer(UserSerializer):
+    """The borrower as staff see them: also whether they have set a password yet (if not, staff can
+    email them the set-password link, see LoanInviteBorrowerView) and password_status, the alert
+    for a contact who was never invited (see password_status in accounts.serializers)."""
+
+    has_password = serializers.SerializerMethodField()
+    password_status = serializers.SerializerMethodField()
+
+    class Meta(UserSerializer.Meta):
+        fields = UserSerializer.Meta.fields + ["has_password", "password_status"]
+
+    def get_has_password(self, obj):
+        return obj.has_usable_password()
+
+    def get_password_status(self, obj):
+        return password_status(obj)
+
+
 class LoanSerializer(serializers.ModelSerializer):
     # Read through the opportunity: GHL is the source of truth for these.
     name = serializers.CharField(source="opportunity.name", read_only=True)
@@ -43,7 +61,7 @@ class LoanSerializer(serializers.ModelSerializer):
     custom_fields = serializers.JSONField(source="opportunity.custom_fields", read_only=True)
     # When the deal was created in GHL; the loan list is sorted by it, newest first.
     opportunity_created_at = serializers.DateTimeField(source="opportunity.date_added", read_only=True)
-    borrower = UserSerializer(read_only=True)
+    borrower = StaffBorrowerSerializer(read_only=True)
     loan_officers = LoanOfficerSerializer(many=True, read_only=True)  # GHL assignee first
     loan_officer = LoanOfficerSerializer(read_only=True)  # first officer, for single-officer clients
     # The status is the opportunity's stage in the loan pipeline: the id is the stable key, the name the label.

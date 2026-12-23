@@ -8,6 +8,18 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from .models import PasswordLink, User
 
 
+def password_status(user):
+    """Where a contact stands on getting a login, for the staff alert:
+    "set" (has a password), "invited" (a set-password link was sent at some point; it may have
+    expired, which is fine, they can ask for another) or "not_invited" (no password and never
+    sent a link: the one to flag). Email delivery isn't tracked, so this is the best signal.
+    Prefetch password_links on lists to avoid a query per user.
+    """
+    if user.has_usable_password():
+        return "set"
+    return "invited" if user.password_links.all() else "not_invited"
+
+
 class UserSerializer(serializers.ModelSerializer):
     full_name = serializers.CharField(source="get_full_name", read_only=True)
     role_label = serializers.CharField(source="get_role_display", read_only=True)
@@ -32,14 +44,19 @@ class UserWriteSerializer(serializers.ModelSerializer):
         queryset=User.objects.filter(role=User.Role.BROKER), allow_null=True, required=False,
     )
     broker_name = serializers.CharField(source="broker.get_full_name", read_only=True, default=None)
+    # "set", "invited" or "not_invited" (the alert), see password_status
+    password_status = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = [
             "id", "email", "first_name", "last_name", "full_name",
             "phone", "role", "role_label", "is_active", "loan_count", "ghl_user_id",
-            "broker", "broker_name",
+            "broker", "broker_name", "password_status",
         ]
+
+    def get_password_status(self, obj):
+        return password_status(obj)
 
     def validate_email(self, value):
         return User.objects.normalize_email(value)

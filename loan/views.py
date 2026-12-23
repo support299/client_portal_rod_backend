@@ -1,3 +1,5 @@
+import logging
+
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import BooleanField, Exists, ExpressionWrapper, F, OuterRef, Q, Subquery, Value
@@ -10,6 +12,8 @@ from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAuthentic
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.models import PasswordLink
+from accounts.services import PasswordLinkSendError, send_password_link
 from accounts.views import IsStaffMember
 from ghl.models import GHLPipelineStage, GHLUser
 from ghl.outbound import update_opportunity_in_ghl
@@ -21,6 +25,8 @@ from .serializers import (
     BorrowerLoanSerializer, BrokerLoanSerializer, LoanDetailSerializer, LoanSerializer, LoanUpdateSerializer,
 )
 from .services import LoanConversionError, LoanService
+
+logger = logging.getLogger(__name__)
 
 
 def visible_loans(user):
@@ -35,7 +41,8 @@ def visible_loans(user):
     qs = (
         Loan.objects.filter(is_deleted=False)
         .select_related("borrower", "opportunity__contact", "opportunity__stage")
-        .prefetch_related("officer_assignments__officer__ghl_user")
+        # borrower__password_links: for the borrower's password_status, without a query per loan
+        .prefetch_related("officer_assignments__officer__ghl_user", "borrower__password_links")
         .annotate(ghl_assignee_id=Subquery(ghl_assignee))
     )
     # can_write: the same answer as loan_write_allowed, computed in the list query itself
@@ -224,6 +231,41 @@ class LoanListView(ListAPIView):
             )
         # Newest GHL deal first (opportunity creation date); loans without one go last.
         return qs.order_by(F("opportunity__date_added").desc(nulls_last=True), "-created_at", "-id")
+
+
+class LoanInviteBorrowerView(APIView):
+    """POST emails the loan's borrower a link to set their password (staff on the loan, and admins).
+
+    Only for borrowers who haven't set a password yet: 400 otherwise. Sends the same set-password
+    email as the login page (see accounts.services.send_password_link), and 429 if one went out
+    within PasswordLink.RESEND_COOLDOWN. 502 if the email couldn't be sent.
+    """
+
+    permission_classes = [IsStaffMember]
+
+    def post(self, request, pk):
+        loan = loan_or_access_required(request.user, pk)
+        if not loan_write_allowed(request.user, loan):
+            raise PermissionDenied(CanWriteLoan.message)
+        borrower = loan.borrower
+        if not borrower.is_active:
+            return Response({"detail": "This borrower's account is inactive."}, status=status.HTTP_400_BAD_REQUEST)
+        if borrower.has_usable_password():
+            return Response(
+                {"detail": "This borrower has already set a password."}, status=status.HTTP_400_BAD_REQUEST,
+            )
+        if PasswordLink.recently_sent(borrower):
+            return Response(
+                {"detail": "A link was just sent. Wait a minute before sending another."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        try:
+            send_password_link(borrower, PasswordLink.Purpose.SET, created_by=request.user)
+        except PasswordLinkSendError:
+            logger.exception("Could not send set-password link to borrower %s", borrower.pk)
+            return Response({"detail": "Could not send the email. Try again."}, status=status.HTTP_502_BAD_GATEWAY)
+        logger.info("Set-password link for borrower %s sent by user %s (loan %s)", borrower.pk, request.user.pk, loan.pk)
+        return Response({"detail": f"Invitation sent to {borrower.email}."})
 
 
 class LoanDetailView(RetrieveUpdateAPIView):

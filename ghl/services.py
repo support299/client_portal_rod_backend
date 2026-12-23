@@ -10,7 +10,7 @@ from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
-from .client import api_request, get_location_token
+from .client import GHLAuthError, api_request, get_location_token
 from .models import GHLContact, GHLOpportunity, GHLOutboundLog, GHLPipelineStage, GHLToken, GHLUser
 
 logger = logging.getLogger(__name__)
@@ -242,6 +242,37 @@ class OpportunityService:
         # ensure_contacts may have added placeholder contacts with emails.
         AccountLinkService.link_contacts()
         return total
+
+    @staticmethod
+    def sync_all(**params):
+        """Re-sync the opportunities of every connected GHL location.
+
+        A location that fails (auth/API error) is recorded and skipped, so it doesn't stop the
+        others. Afterwards every loan-pipeline opportunity without a loan gets one.
+
+        Returns {"opportunities": {location_id: number synced, or the error message},
+                 "loans_created": [loan pks], "loans_skipped": [(opportunity_id, reason)]}.
+        """
+        from loan.services import LoanService  # loan.services imports this module
+
+        location_ids = (
+            GHLToken.objects.filter(user_type="Location")
+            .exclude(location_id="")
+            .values_list("location_id", flat=True)
+            .distinct()
+        )
+        results = {}
+        for location_id in location_ids:
+            try:
+                results[location_id] = OpportunityService.sync(location_id, **params)
+            except (GHLAuthError, GHLAPIError) as exc:
+                results[location_id] = f"failed: {exc}"
+        loans, skipped = LoanService.ensure_pipeline_loans()
+        return {
+            "opportunities": results,
+            "loans_created": [loan.pk for loan in loans],
+            "loans_skipped": [(opp.opportunity_id, reason) for opp, reason in skipped],
+        }
 
 
 class PipelineService:

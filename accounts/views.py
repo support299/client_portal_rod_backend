@@ -78,7 +78,11 @@ class UserCreateView(ListCreateAPIView):
 
     def get_queryset(self):
         params = self.request.query_params
-        qs = User.objects.select_related("ghl_user", "broker").annotate(loan_count=Count("loans"))
+        qs = (
+            User.objects.select_related("ghl_user", "broker")
+            .prefetch_related("password_links")  # for password_status
+            .annotate(loan_count=Count("loans"))
+        )
 
         staff = params.get("staff", "").lower()
         if staff == "true":

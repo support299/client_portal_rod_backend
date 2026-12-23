@@ -34,6 +34,7 @@ urlpatterns = [
     path("sync-issues/<int:pk>/switch-broker/", sync_issue_views.SyncIssueSwitchBrokerView.as_view(),
          name="sync_issue_switch_broker"),
     path("<int:pk>/", views.LoanDetailView.as_view(), name="loan_detail"),
+    path("<int:pk>/invite-borrower/", views.LoanInviteBorrowerView.as_view(), name="loan_invite_borrower"),
     path("<int:pk>/page/", page_views.LoanPageView.as_view(), name="loan_page"),
     # Documents
     path("document-types/", document_views.DocumentTypeListView.as_view(), name="document_type_list"),
